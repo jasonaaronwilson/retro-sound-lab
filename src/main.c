@@ -1,0 +1,111 @@
+#include "sid.h"
+#include "cli.h"
+#include "gui.h"
+#include <SDL2/SDL.h>
+#include <stdio.h>
+#include <stdbool.h>
+
+typedef struct {
+    SidChip   *sid;
+    SDL_mutex *lock;
+} AudioCtx;
+
+static void audio_callback(void *userdata, Uint8 *stream, int len) {
+    AudioCtx *actx = (AudioCtx *)userdata;
+    int num_frames = len / (int)(sizeof(float) * 2);
+    float *out = (float *)stream;
+
+    SDL_LockMutex(actx->lock);
+    sid_render_stereo(actx->sid, out, num_frames);
+    SDL_UnlockMutex(actx->lock);
+}
+
+int main(int argc, char *argv[]) {
+    (void)argc;
+    (void)argv;
+
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
+        fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+
+    SidChip sid;
+    sid_init(&sid, 44100.0);
+
+    SDL_mutex *lock = SDL_CreateMutex();
+    if (!lock) {
+        fprintf(stderr, "SDL_CreateMutex failed: %s\n", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+
+    AudioCtx actx = { &sid, lock };
+    SDL_AudioSpec want, have;
+    SDL_zero(want);
+    want.freq = 44100;
+    want.format = AUDIO_F32SYS;
+    want.channels = 2;
+    want.samples = 512;
+    want.callback = audio_callback;
+    want.userdata = &actx;
+
+    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (dev == 0) {
+        fprintf(stderr, "SDL_OpenAudioDevice failed: %s\n", SDL_GetError());
+        SDL_DestroyMutex(lock);
+        SDL_Quit();
+        return 1;
+    }
+    if (have.freq > 0) {
+        SDL_LockMutex(lock);
+        sid.sample_rate = (double)have.freq;
+        SDL_UnlockMutex(lock);
+    }
+
+    GuiState gui;
+    if (!gui_init(&gui)) {
+        fprintf(stderr, "gui_init failed: %s\n", SDL_GetError());
+        SDL_CloseAudioDevice(dev);
+        SDL_DestroyMutex(lock);
+        SDL_Quit();
+        return 1;
+    }
+
+    bool quit_flag = false;
+    CliContext cli = { &sid, lock, &quit_flag };
+
+    SDL_Thread *cli_thread = SDL_CreateThread(cli_thread_func, "cli", &cli);
+    if (cli_thread) {
+        SDL_DetachThread(cli_thread);
+    }
+
+    /* Start audio playback */
+    SDL_PauseAudioDevice(dev, 0);
+
+    bool running = true;
+    while (running) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (!gui_handle_event(&gui, &ev, &cli)) {
+                running = false;
+                break;
+            }
+        }
+
+        SDL_LockMutex(lock);
+        if (quit_flag) running = false;
+        SDL_UnlockMutex(lock);
+
+        if (!running) break;
+
+        gui_render(&gui, &cli);
+        SDL_Delay(16);
+    }
+
+    SDL_PauseAudioDevice(dev, 1);
+    SDL_CloseAudioDevice(dev);
+    gui_destroy(&gui);
+    SDL_DestroyMutex(lock);
+    SDL_Quit();
+    return 0;
+}
