@@ -520,6 +520,10 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         }
         int nblk = ctx->script->num_blocks;
         SDL_UnlockMutex(ctx->lock);
+        if (ok) {
+            printf("\n%s\n", rslab_txt);
+            fflush(stdout);
+        }
         free(rslab_txt);
 
         if (ok) {
