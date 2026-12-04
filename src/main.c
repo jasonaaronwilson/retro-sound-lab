@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <stdbool.h>
 
+#define RETRO_SOUND_LAB_VERSION 1
+
 typedef struct {
     SidChip   *sid;
     SDL_mutex *lock;
@@ -23,6 +25,8 @@ static void audio_callback(void *userdata, Uint8 *stream, int len) {
 int main(int argc, char *argv[]) {
     (void)argc;
     (void)argv;
+
+    fprintf(stderr, "retro-sound-lab version %d\n", RETRO_SOUND_LAB_VERSION);
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
