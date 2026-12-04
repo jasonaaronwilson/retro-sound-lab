@@ -1,16 +1,26 @@
 # Retro Sound Lab (Stereo SID+)
 
-An 8-bit/16-bit retro sound synthesizer written in C (`clang`) and **SDL2**, modeled after the **Commodore 64 MOS 6581/8580 SID** chip (`$D400`–`$D41C`) with **Stereo extensions** (`$D41D`–`$D420`).
+This document is AI generated with little human review.
+
+An 8-bit/16-bit retro sound synthesizer written in C (`clang`) and
+**SDL2**, modeled after the **Commodore 64 MOS 6581/8580 SID** chip
+(`$D400`–`$D41C`) with **Stereo extensions** (`$D41D`–`$D420`).
 
 It runs **both text-based and graphical at the same time**:
-- **Graphical (SDL2)**: Live stereo/mono oscilloscope, 3 voice panels (waveforms, ADSR bars, live envelope meter, stereo pan sliders), filter controls, preset buttons, live `$D400–$D420` hex register map, clickable 2-octave piano, and an in-window `CMD>` bar.
-- **Text-based (Terminal REPL)**: Concurrent `SID>` prompt where you can `poke`, `peek`, `dump`, change notes/waveforms/ADSR/filters, toggle stereo, or play the built-in chiptune demo.
+
+- **Graphical (SDL2)**: Live stereo/mono oscilloscope, 3 voice panels
+    (waveforms, ADSR bars, live envelope meter, stereo pan sliders),
+    filter controls, preset buttons, live `$D400–$D420` hex register
+    map, clickable 2-octave piano, and an in-window `CMD>` bar.
+
+- **Text-based (Terminal REPL)**: Concurrent `SID>` prompt where you
+    can `poke`, `peek`, `dump`, change notes/waveforms/ADSR/filters,
+    toggle stereo, or play the built-in chiptune demo.
 
 ## Build & Run
 
 ```bash
-make
-./retro-sound-lab
+make run
 ```
 
 Requires `clang` and `SDL2` (`pkg-config --cflags --libs sdl2`).
