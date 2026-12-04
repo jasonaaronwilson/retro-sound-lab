@@ -1,3 +1,5 @@
 *.o
+*.d
 src/*.o
+src/*.d
 retro-sound-lab
