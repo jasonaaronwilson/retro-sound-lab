@@ -9,7 +9,7 @@
 #include <strings.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 13
+#define RETRO_SOUND_LAB_VERSION 15
 
 typedef struct {
     SoundRack *rack;
@@ -39,8 +39,13 @@ int main(int argc, char *argv[]) {
     SoundRack rack;
     rack_init(&rack, 44100.0);
 
-    SidScript script;
-    script_init(&script);
+    SidScript *script = (SidScript *)calloc(1, sizeof(SidScript));
+    if (!script) {
+        fprintf(stderr, "Out of memory\n");
+        SDL_Quit();
+        return 1;
+    }
+    script_init(script);
 
     if (argc >= 2) {
         char err[160] = {0};
@@ -49,10 +54,10 @@ int main(int argc, char *argv[]) {
             char *rslab_txt = NULL;
             SidFileInfo info;
             if (sidfile_import_to_rslab(argv[1], 0, 60, &rslab_txt, &info, err, sizeof(err))) {
-                if (script_parse_text(&script, &rack, rslab_txt, err, sizeof(err))) {
-                    script.loaded = true;
-                    script.running = (script.num_blocks > 0);
-                    script_reset_playback(&script);
+                if (script_parse_text(script, &rack, rslab_txt, err, sizeof(err))) {
+                    script->loaded = true;
+                    script->running = (script->num_blocks > 0);
+                    script_reset_playback(script);
                     printf("\n%s\n", rslab_txt);
                     fflush(stdout);
                 }
@@ -60,7 +65,7 @@ int main(int argc, char *argv[]) {
             } else {
                 fprintf(stderr, "Failed to import SID '%s': %s\n", argv[1], err);
             }
-        } else if (!script_load_file(&script, &rack, argv[1], err, sizeof(err))) {
+        } else if (!script_load_file(script, &rack, argv[1], err, sizeof(err))) {
             fprintf(stderr, "Failed to load script '%s': %s\n", argv[1], err);
         }
     }
@@ -72,7 +77,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    AudioCtx actx = { &rack, &script, lock };
+    AudioCtx actx = { &rack, script, lock };
     SDL_AudioSpec want, have;
     SDL_zero(want);
     want.freq = 44100;
@@ -105,7 +110,7 @@ int main(int argc, char *argv[]) {
     }
 
     bool quit_flag = false;
-    CliContext cli = { &rack, &script, lock, &quit_flag };
+    CliContext cli = { &rack, script, lock, &quit_flag };
 
     SDL_Thread *cli_thread = SDL_CreateThread(cli_thread_func, "cli", &cli);
 
@@ -144,6 +149,7 @@ int main(int argc, char *argv[]) {
     gui_destroy(&gui);
     SDL_DestroyMutex(lock);
     SDL_Quit();
+    free(script);
     printf("\n");
     fflush(stdout);
     return 0;

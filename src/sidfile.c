@@ -29,23 +29,29 @@ typedef struct {
 } StrBuf;
 
 static void sb_appendf(StrBuf *sb, const char *fmt, ...) {
-    va_list ap;
+    va_list ap, ap2;
     va_start(ap, fmt);
-    char tmp[512];
-    int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_copy(ap2, ap);
+    int n = vsnprintf(NULL, 0, fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
+    if (n <= 0) {
+        va_end(ap2);
+        return;
+    }
     if (sb->len + (size_t)n + 1 > sb->cap) {
         size_t ncap = sb->cap ? sb->cap * 2 : 8192;
         while (ncap < sb->len + (size_t)n + 1) ncap *= 2;
         char *nd = (char *)realloc(sb->data, ncap);
-        if (!nd) return;
+        if (!nd) {
+            va_end(ap2);
+            return;
+        }
         sb->data = nd;
         sb->cap = ncap;
     }
-    memcpy(sb->data + sb->len, tmp, (size_t)n);
+    vsnprintf(sb->data + sb->len, (size_t)n + 1, fmt, ap2);
+    va_end(ap2);
     sb->len += (size_t)n;
-    sb->data[sb->len] = '\0';
 }
 
 /* Capture state during 6502 execution */
@@ -53,60 +59,164 @@ typedef struct {
     uint16_t second_sid;
     uint8_t  sid_regs[2][25];
     bool     dirty[2][25];
+    bool     saw_gate_off[2][3];
+    bool     retrig[2][3];
 } CaptureCtx;
 
 static void capture_hook(void *userdata, uint16_t addr, uint8_t val) {
     CaptureCtx *ctx = (CaptureCtx *)userdata;
+    int chip = -1;
+    int r = -1;
     if (ctx->second_sid != 0 && addr >= ctx->second_sid && addr <= (uint16_t)(ctx->second_sid + 0x1F)) {
-        int r = addr - ctx->second_sid;
-        if (r < 25) {
-            ctx->sid_regs[1][r] = val;
-            ctx->dirty[1][r] = true;
-        }
+        chip = 1;
+        r = addr - ctx->second_sid;
     } else if (addr >= 0xD400 && addr <= 0xD7FF) {
         /* On C64, $D400-$D7FF mirrors $D400-$D41F every 32 bytes */
-        int r = addr & 0x1F;
-        if (r < 25) {
-            ctx->sid_regs[0][r] = val;
-            ctx->dirty[0][r] = true;
+        chip = 0;
+        r = addr & 0x1F;
+    }
+    if (chip >= 0 && r >= 0 && r < 25) {
+        if (r == 4 || r == 11 || r == 18) {
+            int v = r / 7;
+            if (!(val & 0x01)) ctx->saw_gate_off[chip][v] = true;
+            else if (ctx->saw_gate_off[chip][v]) ctx->retrig[chip][v] = true;
+            if (val & 0x08) ctx->retrig[chip][v] = true; /* TEST bit */
         }
+        ctx->sid_regs[chip][r] = val;
+        ctx->dirty[chip][r] = true;
     }
 }
 
-static void emit_reg_assigns(StrBuf *sb, int chip_idx, const uint8_t regs[25], bool dirty[25]) {
-    int v_base = chip_idx * 3;
-    for (int v = 0; v < 3; v++) {
-        int b = v * 7;
-        int vn = v_base + v + 1;
-        if (dirty[b + 0]) sb_appendf(sb, " v%d.freq_lo = $%02X;", vn, regs[b + 0]);
-        if (dirty[b + 1]) sb_appendf(sb, " v%d.freq_hi = $%02X;", vn, regs[b + 1]);
-        if (dirty[b + 2]) sb_appendf(sb, " v%d.pw_lo = $%02X;", vn, regs[b + 2]);
-        if (dirty[b + 3]) sb_appendf(sb, " v%d.pw_hi = $%02X;", vn, regs[b + 3] & 0x0F);
-        if (dirty[b + 4]) sb_appendf(sb, " v%d.ctrl = $%02X;", vn, regs[b + 4]);
-        if (dirty[b + 5]) {
-            sb_appendf(sb, " v%d.attack = %d; v%d.decay = %d;",
-                       vn, (regs[b + 5] >> 4) & 0x0F, vn, regs[b + 5] & 0x0F);
+/* Internal IR for a single timed frame */
+typedef struct {
+    int     ms;
+    uint8_t regs[2][25];
+    bool    dirty[2][25];
+    bool    retrig[2][3];
+} IrFrame;
+
+static void capture_to_ir_frame(CaptureCtx *cap, IrFrame *fr, int ms) {
+    fr->ms = ms;
+    memcpy(fr->regs, cap->sid_regs, sizeof(fr->regs));
+    memcpy(fr->dirty, cap->dirty, sizeof(fr->dirty));
+    memcpy(fr->retrig, cap->retrig, sizeof(fr->retrig));
+    memset(cap->dirty, 0, sizeof(cap->dirty));
+    memset(cap->saw_gate_off, 0, sizeof(cap->saw_gate_off));
+    memset(cap->retrig, 0, sizeof(cap->retrig));
+}
+
+/*
+ * Pass 2 & 3: Dead-assignment elimination across consecutive frames + .rslab emit.
+ * Returns number of non-empty frames emitted.
+ */
+static int emit_pruned_ir(StrBuf *sb, const IrFrame *frames, int num_frames, bool has_second_sid) {
+    uint8_t prev_regs[2][25];
+    bool    prev_valid[2][25];
+    memset(prev_regs, 0, sizeof(prev_regs));
+    memset(prev_valid, 0, sizeof(prev_valid));
+
+    int emitted_frames = 0;
+    int num_chips = has_second_sid ? 2 : 1;
+
+    for (int f = 0; f < num_frames; f++) {
+        const IrFrame *fr = &frames[f];
+        StrBuf line = {0};
+
+        for (int c = 0; c < num_chips; c++) {
+            const uint8_t *regs = fr->regs[c];
+            const bool *dirty = fr->dirty[c];
+            int v_base = c * 3;
+
+            for (int v = 0; v < 3; v++) {
+                int b = v * 7;
+                int vn = v_base + v + 1;
+
+                if (dirty[b + 0] && (!prev_valid[c][b + 0] || regs[b + 0] != prev_regs[c][b + 0])) {
+                    sb_appendf(&line, " v%d.freq_lo = $%02X;", vn, regs[b + 0]);
+                    prev_regs[c][b + 0] = regs[b + 0]; prev_valid[c][b + 0] = true;
+                }
+                if (dirty[b + 1] && (!prev_valid[c][b + 1] || regs[b + 1] != prev_regs[c][b + 1])) {
+                    sb_appendf(&line, " v%d.freq_hi = $%02X;", vn, regs[b + 1]);
+                    prev_regs[c][b + 1] = regs[b + 1]; prev_valid[c][b + 1] = true;
+                }
+                if (dirty[b + 2] && (!prev_valid[c][b + 2] || regs[b + 2] != prev_regs[c][b + 2])) {
+                    sb_appendf(&line, " v%d.pw_lo = $%02X;", vn, regs[b + 2]);
+                    prev_regs[c][b + 2] = regs[b + 2]; prev_valid[c][b + 2] = true;
+                }
+                if (dirty[b + 3] && (!prev_valid[c][b + 3] || (regs[b + 3] & 0x0F) != (prev_regs[c][b + 3] & 0x0F))) {
+                    sb_appendf(&line, " v%d.pw_hi = $%02X;", vn, regs[b + 3] & 0x0F);
+                    prev_regs[c][b + 3] = regs[b + 3]; prev_valid[c][b + 3] = true;
+                }
+                if (dirty[b + 4] && (!prev_valid[c][b + 4] || regs[b + 4] != prev_regs[c][b + 4] || fr->retrig[c][v])) {
+                    sb_appendf(&line, " v%d.ctrl = $%02X;", vn, regs[b + 4]);
+                    prev_regs[c][b + 4] = regs[b + 4]; prev_valid[c][b + 4] = true;
+                }
+                if (dirty[b + 5]) {
+                    uint8_t atk = (regs[b + 5] >> 4) & 0x0F;
+                    uint8_t dec = regs[b + 5] & 0x0F;
+                    if (!prev_valid[c][b + 5] || atk != ((prev_regs[c][b + 5] >> 4) & 0x0F)) {
+                        sb_appendf(&line, " v%d.attack = %d;", vn, atk);
+                    }
+                    if (!prev_valid[c][b + 5] || dec != (prev_regs[c][b + 5] & 0x0F)) {
+                        sb_appendf(&line, " v%d.decay = %d;", vn, dec);
+                    }
+                    prev_regs[c][b + 5] = regs[b + 5]; prev_valid[c][b + 5] = true;
+                }
+                if (dirty[b + 6]) {
+                    uint8_t sus = (regs[b + 6] >> 4) & 0x0F;
+                    uint8_t rel = regs[b + 6] & 0x0F;
+                    if (!prev_valid[c][b + 6] || sus != ((prev_regs[c][b + 6] >> 4) & 0x0F)) {
+                        sb_appendf(&line, " v%d.sustain = %d;", vn, sus);
+                    }
+                    if (!prev_valid[c][b + 6] || rel != (prev_regs[c][b + 6] & 0x0F)) {
+                        sb_appendf(&line, " v%d.release = %d;", vn, rel);
+                    }
+                    prev_regs[c][b + 6] = regs[b + 6]; prev_valid[c][b + 6] = true;
+                }
+            }
+
+            if (c == 0) {
+                if (dirty[0x15] || dirty[0x16]) {
+                    uint16_t fc = ((uint16_t)regs[0x16] << 3) | (regs[0x15] & 0x07);
+                    uint16_t pfc = ((uint16_t)prev_regs[c][0x16] << 3) | (prev_regs[c][0x15] & 0x07);
+                    if (!prev_valid[c][0x15] || !prev_valid[c][0x16] || fc != pfc) {
+                        sb_appendf(&line, " filter.cutoff = %u;", fc);
+                    }
+                    prev_regs[c][0x15] = regs[0x15]; prev_valid[c][0x15] = true;
+                    prev_regs[c][0x16] = regs[0x16]; prev_valid[c][0x16] = true;
+                }
+                if (dirty[0x17]) {
+                    uint8_t res = (regs[0x17] >> 4) & 0x0F;
+                    uint8_t rte = regs[0x17] & 0x07;
+                    if (!prev_valid[c][0x17] || res != ((prev_regs[c][0x17] >> 4) & 0x0F)) {
+                        sb_appendf(&line, " filter.res = %d;", res);
+                    }
+                    if (!prev_valid[c][0x17] || rte != (prev_regs[c][0x17] & 0x07)) {
+                        sb_appendf(&line, " filter.route = %d;", rte);
+                    }
+                    prev_regs[c][0x17] = regs[0x17]; prev_valid[c][0x17] = true;
+                }
+                if (dirty[0x18]) {
+                    uint8_t mode = (regs[0x18] >> 4) & 0x07;
+                    uint8_t vol = regs[0x18] & 0x0F;
+                    if (!prev_valid[c][0x18] || mode != ((prev_regs[c][0x18] >> 4) & 0x07)) {
+                        sb_appendf(&line, " filter.mode = %d;", mode);
+                    }
+                    if (!prev_valid[c][0x18] || vol != (prev_regs[c][0x18] & 0x0F)) {
+                        sb_appendf(&line, " vol = %d;", vol);
+                    }
+                    prev_regs[c][0x18] = regs[0x18]; prev_valid[c][0x18] = true;
+                }
+            }
         }
-        if (dirty[b + 6]) {
-            sb_appendf(sb, " v%d.sustain = %d; v%d.release = %d;",
-                       vn, (regs[b + 6] >> 4) & 0x0F, vn, regs[b + 6] & 0x0F);
+
+        if (line.len > 0) {
+            sb_appendf(sb, "milli(%d) {%s }\n", fr->ms, line.data);
+            emitted_frames++;
         }
+        free(line.data);
     }
-    if (chip_idx == 0) {
-        if (dirty[0x15] || dirty[0x16]) {
-            uint16_t fc = ((uint16_t)regs[0x16] << 3) | (regs[0x15] & 0x07);
-            sb_appendf(sb, " filter.cutoff = %u;", fc);
-        }
-        if (dirty[0x17]) {
-            sb_appendf(sb, " filter.res = %d; filter.route = %d;",
-                       (regs[0x17] >> 4) & 0x0F, regs[0x17] & 0x07);
-        }
-        if (dirty[0x18]) {
-            sb_appendf(sb, " filter.mode = %d; vol = %d;",
-                       (regs[0x18] >> 4) & 0x07, regs[0x18] & 0x0F);
-        }
-    }
-    for (int i = 0; i < 25; i++) dirty[i] = false;
+    return emitted_frames;
 }
 
 bool sidfile_import_to_rslab(
@@ -234,16 +344,21 @@ bool sidfile_import_to_rslab(
     sb_appendf(&sb, "stereo = STEREO_ON;\n");
     sb_appendf(&sb, "loop_milli = %d;\n\n", (int)(total_frames * ms_per_frame));
 
-    /* Emit initial writes from init routine */
+    /* Pass 1: Capture IR frames from init + play */
+    IrFrame *ir = (IrFrame *)malloc((size_t)(total_frames + 1) * sizeof(IrFrame));
+    if (!ir) {
+        free(sb.data);
+        snprintf(err_buf, err_len, "Out of memory");
+        return false;
+    }
+    int ir_count = 0;
+
     bool any_init = false;
     for (int i = 0; i < 25; i++) {
-        if (cap.dirty[0][i] || cap.dirty[1][i]) any_init = true;
+        if (cap.dirty[0][i] || cap.dirty[1][i]) { any_init = true; break; }
     }
     if (any_init) {
-        sb_appendf(&sb, "milli(0) {");
-        emit_reg_assigns(&sb, 0, cap.sid_regs[0], cap.dirty[0]);
-        if (info.second_sid_addr != 0) emit_reg_assigns(&sb, 1, cap.sid_regs[1], cap.dirty[1]);
-        sb_appendf(&sb, " }\n");
+        capture_to_ir_frame(&cap, &ir[ir_count++], 0);
     }
 
     for (int fr = 0; fr < total_frames; fr++) {
@@ -256,12 +371,13 @@ bool sidfile_import_to_rslab(
         }
         if (any) {
             int ms = (int)((fr + 1) * ms_per_frame + 0.5);
-            sb_appendf(&sb, "milli(%d) {", ms);
-            emit_reg_assigns(&sb, 0, cap.sid_regs[0], cap.dirty[0]);
-            if (info.second_sid_addr != 0) emit_reg_assigns(&sb, 1, cap.sid_regs[1], cap.dirty[1]);
-            sb_appendf(&sb, " }\n");
+            capture_to_ir_frame(&cap, &ir[ir_count++], ms);
         }
     }
+
+    /* Pass 2 & 3: Dead-assignment elimination + emit .rslab */
+    emit_pruned_ir(&sb, ir, ir_count, info.second_sid_addr != 0);
+    free(ir);
 
     if (out_info) *out_info = info;
     *out_rslab = sb.data;
@@ -285,14 +401,19 @@ bool sidfile_export_from_script(
     /* Simulate script on a temporary SID rack at 50 Hz PAL (20ms/frame) */
     SoundRack sim;
     rack_init(&sim, 44100.0);
-    SidScript sc_copy = *sc;
-    script_reset_playback(&sc_copy);
-    sc_copy.running = true;
+    SidScript *sc_copy = (SidScript *)malloc(sizeof(SidScript));
+    if (!sc_copy) {
+        snprintf(err_buf, err_len, "Out of memory");
+        return false;
+    }
+    *sc_copy = *sc;
+    script_reset_playback(sc_copy);
+    sc_copy->running = true;
 
-    double bpm = sc_copy.bpm > 0.0 ? sc_copy.bpm : 120.0;
+    double bpm = sc_copy->bpm > 0.0 ? sc_copy->bpm : 120.0;
     double loop_sec = 0.0;
-    if (sc_copy.loop_beats > 0.0) loop_sec += sc_copy.loop_beats * (60.0 / bpm);
-    if (sc_copy.loop_milli > 0.0) loop_sec += sc_copy.loop_milli / 1000.0;
+    if (sc_copy->loop_beats > 0.0) loop_sec += sc_copy->loop_beats * (60.0 / bpm);
+    if (sc_copy->loop_milli > 0.0) loop_sec += sc_copy->loop_milli / 1000.0;
     if (loop_sec <= 0.0) loop_sec = 16.0;
     if (loop_sec > 60.0) loop_sec = 60.0;
 
@@ -302,6 +423,7 @@ bool sidfile_export_from_script(
     /* 6502 driver at $1000, data at $1080 (max ~48KB) */
     uint8_t *events = (uint8_t *)malloc(49152);
     if (!events) {
+        free(sc_copy);
         snprintf(err_buf, err_len, "Out of memory");
         return false;
     }
@@ -312,7 +434,7 @@ bool sidfile_export_from_script(
 
     int last_ev_frame = 0;
     for (int fr = 0; fr < total_frames; fr++) {
-        script_tick(&sc_copy, &sim, 0.02); /* 20 ms = 1 PAL frame */
+        script_tick(sc_copy, &sim, 0.02); /* 20 ms = 1 PAL frame */
         const uint8_t *cur = sim.chips[0].sid.regs;
         for (int r = 0; r < 25; r++) {
             if (cur[r] != prev_regs[r]) {
@@ -420,6 +542,7 @@ bool sidfile_export_from_script(
     FILE *f = fopen(out_path, "wb");
     if (!f) {
         free(events);
+        free(sc_copy);
         snprintf(err_buf, err_len, "Cannot write '%s'", out_path);
         return false;
     }
@@ -428,5 +551,6 @@ bool sidfile_export_from_script(
     fwrite(events, 1, ev_len, f);
     fclose(f);
     free(events);
+    free(sc_copy);
     return true;
 }

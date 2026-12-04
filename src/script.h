@@ -65,7 +65,7 @@ typedef struct {
     bool       is_hz;
 } ScriptAssign;
 
-#define SCRIPT_MAX_ASSIGNS_PER_BLOCK 32
+#define SCRIPT_MAX_ASSIGNS_PER_BLOCK 64
 #define SCRIPT_MAX_BLOCKS            4096
 
 typedef struct {
