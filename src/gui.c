@@ -247,16 +247,12 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
         if (sym == SDLK_SPACE) {
             SDL_LockMutex(cli->lock);
-            if (cli->rack->chips[0].type == CHIP_SID) {
-                SidChip *sid = &cli->rack->chips[0].sid;
-                if (sid->demo_playing) sid_demo_stop(sid);
-                else sid_demo_start(sid);
-                bool playing = sid->demo_playing;
-                SDL_UnlockMutex(cli->lock);
-                snprintf(gui->status_msg, sizeof(gui->status_msg), "Demo: %s", playing ? "PLAYING" : "STOPPED");
-            } else {
-                SDL_UnlockMutex(cli->lock);
-            }
+            bool was_on = script_is_demo_playing(cli->script, cli->rack);
+            if (was_on) script_stop_demo(cli->script, cli->rack);
+            else script_start_demo_for_rack(cli->script, cli->rack);
+            bool playing = script_is_demo_playing(cli->script, cli->rack);
+            SDL_UnlockMutex(cli->lock);
+            snprintf(gui->status_msg, sizeof(gui->status_msg), "Demo: %s", playing ? "PLAYING" : "STOPPED");
             return true;
         }
         if (sym == SDLK_F1) { gui->active_voice = gui->voice_bank * 3 + 0; return true; }
@@ -302,17 +298,12 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         /* Demo button */
         if (pt_in(mx, my, 680, 8, 110, 24)) {
             SDL_LockMutex(cli->lock);
-            if (cli->rack->chips[0].type == CHIP_SID) {
-                SidChip *sid = &cli->rack->chips[0].sid;
-                if (sid->demo_playing) sid_demo_stop(sid);
-                else sid_demo_start(sid);
-                bool playing = sid->demo_playing;
-                SDL_UnlockMutex(cli->lock);
-                snprintf(gui->status_msg, sizeof(gui->status_msg), "Demo: %s", playing ? "PLAYING" : "STOPPED");
-            } else {
-                SDL_UnlockMutex(cli->lock);
-                snprintf(gui->status_msg, sizeof(gui->status_msg), "Demo requires SID in slot 0.");
-            }
+            bool was_on = script_is_demo_playing(cli->script, cli->rack);
+            if (was_on) script_stop_demo(cli->script, cli->rack);
+            else script_start_demo_for_rack(cli->script, cli->rack);
+            bool playing = script_is_demo_playing(cli->script, cli->rack);
+            SDL_UnlockMutex(cli->lock);
+            snprintf(gui->status_msg, sizeof(gui->status_msg), "Demo: %s", playing ? "PLAYING" : "STOPPED");
             return true;
         }
 
@@ -518,7 +509,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
     draw_text(r, 552, 16, stereo ? "STEREO: ON" : "STEREO: OFF", C_TEXT, 1);
 
     /* Demo button */
-    bool demo_on = (snap.chips[0].type == CHIP_SID && snap.chips[0].sid.demo_playing);
+    bool demo_on = script_is_demo_playing(cli->script, &snap);
     fill_rect(r, 680, 8, 110, 24, demo_on ? (Color){120, 35, 95, 255} : C_ACCENT);
     draw_rect(r, 680, 8, 110, 24, demo_on ? C_MAGENTA : C_BORDER);
     draw_text(r, 692, 16, demo_on ? "DEMO: STOP" : "DEMO: PLAY", C_TEXT, 1);

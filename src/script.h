@@ -112,4 +112,9 @@ void script_apply_assign(SoundRack *rack, const ScriptAssign *a);
 /* Print available bitfields & symbolic constants to stdout */
 void script_print_fields(void);
 
+/* Built-in demo playback for any active chip (SID, YM2612, YM2608) */
+bool script_start_demo_for_rack(SidScript *sc, SoundRack *rack);
+void script_stop_demo(SidScript *sc, SoundRack *rack);
+bool script_is_demo_playing(const SidScript *sc, const SoundRack *rack);
+
 #endif /* SCRIPT_H */

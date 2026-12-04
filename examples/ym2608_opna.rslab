@@ -1,0 +1,94 @@
+// YM2608 (OPNA) 9-Channel FM + SSG Example
+// Voices v1..v6 = 4-Op FM, Voices v7..v9 = SSG Square/Noise
+
+chip = YM2608;
+
+bpm = 132;
+loop_beats = 8;
+vol = MAX_VOLUME;
+stereo = STEREO_ON;
+
+// v1: FM Lead (Left)
+v1.wave = SAW; v1.algo = 4; v1.fb = 5; v1.pan = PAN_LEFT;
+v1.attack = ATK_INSTANT; v1.decay = DEC_MED; v1.sustain = SUS_HALF; v1.release = REL_FAST;
+
+// v2: FM Slap Bass (Center)
+v2.wave = PULSE; v2.algo = 4; v2.fb = 4; v2.pan = PAN_CENTER;
+v2.attack = ATK_INSTANT; v2.decay = DEC_FAST; v2.sustain = SUS_HALF; v2.release = REL_FAST;
+
+// v3: FM Bell/E-Piano Counter (Right)
+v3.wave = TRI; v3.algo = 4; v3.fb = 1; v3.pan = PAN_RIGHT;
+v3.attack = ATK_INSTANT; v3.decay = DEC_MED; v3.sustain = SUS_ZERO; v3.release = REL_FAST;
+
+// v7: SSG Square Arp (Left)
+v7.wave = PULSE; v7.pan = PAN_LEFT;
+v7.attack = ATK_INSTANT; v7.decay = DEC_FAST; v7.sustain = SUS_HALF; v7.release = REL_FAST;
+
+// v9: SSG Noise Hi-Hat (Right)
+v9.wave = NOISE; v9.freq = C6; v9.pan = PAN_RIGHT;
+v9.attack = ATK_INSTANT; v9.decay = DEC_FAST; v9.sustain = SUS_ZERO; v9.release = REL_FAST;
+
+beat(0) {
+    v2.freq = A2; v2.gate = ON;
+    v1.freq = A4; v1.gate = ON;
+    v7.freq = E5; v7.gate = ON;
+}
+beat(0.5) {
+    v7.freq = A5;
+    v9.gate = ON;
+}
+beat(0.5) + milli(35) { v9.gate = OFF; }
+
+beat(1) {
+    v1.freq = C5;
+    v3.freq = E4; v3.gate = ON;
+    v7.freq = C6;
+}
+beat(1.5) {
+    v2.freq = A3;
+    v9.gate = ON;
+}
+beat(1.5) + milli(35) { v9.gate = OFF; }
+
+beat(2) {
+    v2.freq = F2;
+    v1.freq = F4;
+    v3.freq = A4;
+    v7.freq = C5;
+}
+beat(3) {
+    v1.freq = A4;
+    v2.freq = F3;
+    v9.gate = ON;
+}
+beat(3) + milli(50) { v9.gate = OFF; }
+
+beat(4) {
+    v2.freq = G2;
+    v1.freq = G4;
+    v3.freq = D5;
+    v7.freq = B4;
+}
+beat(5) {
+    v1.freq = B4;
+    v9.gate = ON;
+}
+beat(5) + milli(35) { v9.gate = OFF; }
+
+beat(6) {
+    v2.freq = E2;
+    v1.freq = E5;
+    v3.freq = G#4;
+    v7.freq = B5;
+}
+beat(7) {
+    v1.freq = D5;
+    v2.freq = E3;
+    v9.gate = ON;
+}
+beat(7) + milli(45) { v9.gate = OFF; }
+
+beat(8) - milli(15) {
+    v1.gate = OFF; v2.gate = OFF; v3.gate = OFF;
+    v7.gate = OFF; v9.gate = OFF;
+}

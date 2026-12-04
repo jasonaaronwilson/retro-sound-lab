@@ -753,3 +753,73 @@ void script_print_fields(void) {
     printf("------------------------------\n");
     fflush(stdout);
 }
+
+static const char *ym2612_demo_src =
+    "bpm = 128; loop_beats = 4; vol = MAX_VOLUME;\n"
+    "v1.wave = SAW;   v1.algo = 4; v1.fb = 6; v1.pan = PAN_LEFT;\n"
+    "v1.attack = ATK_INSTANT; v1.decay = DEC_MED; v1.sustain = SUS_HALF; v1.release = REL_FAST;\n"
+    "v2.wave = PULSE; v2.algo = 4; v2.fb = 4; v2.pan = PAN_CENTER;\n"
+    "v2.attack = ATK_INSTANT; v2.decay = DEC_FAST; v2.sustain = SUS_HALF; v2.release = REL_FAST;\n"
+    "v3.wave = TRI;   v3.algo = 4; v3.fb = 0; v3.pan = PAN_RIGHT;\n"
+    "v3.attack = ATK_INSTANT; v3.decay = DEC_SLOW; v3.sustain = SUS_HALF; v3.release = REL_MED;\n"
+    "beat(0) { v1.freq = E4; v1.gate = ON; v2.freq = E2; v2.gate = ON; v3.freq = B4; v3.gate = ON; }\n"
+    "beat(1) { v1.freq = G4; v2.freq = E3; }\n"
+    "beat(2) { v1.freq = B4; v2.freq = C2; v3.freq = G4; }\n"
+    "beat(3) { v1.freq = D5; v2.freq = D2; v3.freq = A4; }\n"
+    "beat(4) - milli(15) { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }\n";
+
+static const char *ym2608_demo_src =
+    "bpm = 132; loop_beats = 4; vol = MAX_VOLUME;\n"
+    "v1.wave = SAW;   v1.algo = 4; v1.fb = 5; v1.pan = PAN_LEFT;\n"
+    "v1.attack = ATK_INSTANT; v1.decay = DEC_MED; v1.sustain = SUS_HALF; v1.release = REL_FAST;\n"
+    "v2.wave = PULSE; v2.algo = 4; v2.fb = 4; v2.pan = PAN_CENTER;\n"
+    "v2.attack = ATK_INSTANT; v2.decay = DEC_FAST; v2.sustain = SUS_HALF; v2.release = REL_FAST;\n"
+    "v7.wave = PULSE; v7.pan = PAN_LEFT;\n"
+    "v7.attack = ATK_INSTANT; v7.decay = DEC_FAST; v7.sustain = SUS_HALF; v7.release = REL_FAST;\n"
+    "v9.wave = NOISE; v9.freq = C6; v9.pan = PAN_RIGHT;\n"
+    "v9.attack = ATK_INSTANT; v9.decay = DEC_FAST; v9.sustain = SUS_ZERO; v9.release = REL_FAST;\n"
+    "beat(0) { v2.freq = A2; v2.gate = ON; v1.freq = A4; v1.gate = ON; v7.freq = E5; v7.gate = ON; }\n"
+    "beat(0.5) { v7.freq = A5; v9.gate = ON; }\n"
+    "beat(0.5) + milli(35) { v9.gate = OFF; }\n"
+    "beat(1) { v1.freq = C5; v7.freq = C6; }\n"
+    "beat(1.5) { v2.freq = A3; v9.gate = ON; }\n"
+    "beat(1.5) + milli(35) { v9.gate = OFF; }\n"
+    "beat(2) { v2.freq = F2; v1.freq = F4; v7.freq = C5; }\n"
+    "beat(3) { v1.freq = G4; v2.freq = G2; v9.gate = ON; }\n"
+    "beat(3) + milli(45) { v9.gate = OFF; }\n"
+    "beat(4) - milli(15) { v1.gate = OFF; v2.gate = OFF; v7.gate = OFF; v9.gate = OFF; }\n";
+
+bool script_start_demo_for_rack(SidScript *sc, SoundRack *rack) {
+    script_stop_demo(sc, rack);
+    if (rack->chips[0].type == CHIP_SID) {
+        sid_demo_start(&rack->chips[0].sid);
+        return true;
+    }
+    const char *src = (rack->chips[0].type == CHIP_YM2608) ? ym2608_demo_src : ym2612_demo_src;
+    char err[128];
+    script_init(sc);
+    snprintf(sc->filename, sizeof(sc->filename), "[built-in demo]");
+    if (!script_parse_text(sc, rack, src, err, sizeof(err))) return false;
+    sc->loaded = true;
+    sc->running = true;
+    script_reset_playback(sc);
+    return true;
+}
+
+void script_stop_demo(SidScript *sc, SoundRack *rack) {
+    sc->running = false;
+    for (int c = 0; c < rack->num_chips; c++) {
+        if (rack->chips[c].type == CHIP_SID) {
+            sid_demo_stop(&rack->chips[c].sid);
+        }
+    }
+    int tv = rack_total_voices(rack);
+    for (int v = 0; v < tv; v++) {
+        rack_set_voice_gate(rack, v, false);
+    }
+}
+
+bool script_is_demo_playing(const SidScript *sc, const SoundRack *rack) {
+    if (rack->chips[0].type == CHIP_SID && rack->chips[0].sid.demo_playing) return true;
+    return sc->running;
+}

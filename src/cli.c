@@ -58,8 +58,8 @@ void cli_print_help(void) {
     printf("  stereo <on|off>            Toggle stereo mode\n");
     printf("  pan <v:1-N> <0-255|L|C|R>  Set voice stereo pan\n");
     printf("  preset <list|0..6|name>    Load a SID sound preset\n");
-    printf("  demo <play|stop>           Play/stop built-in SID chiptune demo\n");
-    printf("  load <file.sidc>           Load & run a Verilog/C-style script\n");
+    printf("  demo <play|stop>           Play/stop built-in demo (SID/YM2612/YM2608)\n");
+    printf("  load <file.rslab>          Load & run a Retro Sound Lab script\n");
     printf("  run / stop                 Start or stop loaded script\n");
     printf("  fields                     List all bitfields, rack syntax & symbols\n");
     printf("  reset                      Reset all chips in rack\n");
@@ -473,19 +473,13 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
     if (strcmp(cmd, "demo") == 0) {
         bool play = true;
         SDL_LockMutex(ctx->lock);
-        if (ctx->rack->chips[0].type != CHIP_SID) {
-            SDL_UnlockMutex(ctx->lock);
-            if (out_buf) snprintf(out_buf, out_len, "Built-in demo requires SID in slot 0.");
-            return true;
-        }
-        SidChip *sid = &ctx->rack->chips[0].sid;
         if (argc >= 2 && (strcasecmp(argv[1], "stop") == 0 || strcasecmp(argv[1], "off") == 0)) {
             play = false;
         } else if (argc < 2) {
-            play = !sid->demo_playing;
+            play = !script_is_demo_playing(ctx->script, ctx->rack);
         }
-        if (play) sid_demo_start(sid);
-        else sid_demo_stop(sid);
+        if (play) script_start_demo_for_rack(ctx->script, ctx->rack);
+        else script_stop_demo(ctx->script, ctx->rack);
         SDL_UnlockMutex(ctx->lock);
         if (out_buf) snprintf(out_buf, out_len, "Demo tune: %s", play ? "PLAYING" : "STOPPED");
         return true;
@@ -493,7 +487,7 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
 
     if (strcmp(cmd, "load") == 0) {
         if (argc < 2) {
-            if (out_buf) snprintf(out_buf, out_len, "Usage: load <file.sidc>");
+            if (out_buf) snprintf(out_buf, out_len, "Usage: load <file.rslab>");
             return true;
         }
         char err[160] = {0};
