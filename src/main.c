@@ -1,12 +1,15 @@
 #include "rack.h"
 #include "cli.h"
 #include "gui.h"
+#include "sidfile.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <strings.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 10
+#define RETRO_SOUND_LAB_VERSION 11
 
 typedef struct {
     SoundRack *rack;
@@ -41,7 +44,21 @@ int main(int argc, char *argv[]) {
 
     if (argc >= 2) {
         char err[160] = {0};
-        if (!script_load_file(&script, &rack, argv[1], err, sizeof(err))) {
+        size_t alen = strlen(argv[1]);
+        if (alen > 4 && strcasecmp(argv[1] + alen - 4, ".sid") == 0) {
+            char *rslab_txt = NULL;
+            SidFileInfo info;
+            if (sidfile_import_to_rslab(argv[1], 0, 60, &rslab_txt, &info, err, sizeof(err))) {
+                if (script_parse_text(&script, &rack, rslab_txt, err, sizeof(err))) {
+                    script.loaded = true;
+                    script.running = (script.num_blocks > 0);
+                    script_reset_playback(&script);
+                }
+                free(rslab_txt);
+            } else {
+                fprintf(stderr, "Failed to import SID '%s': %s\n", argv[1], err);
+            }
+        } else if (!script_load_file(&script, &rack, argv[1], err, sizeof(err))) {
             fprintf(stderr, "Failed to load script '%s': %s\n", argv[1], err);
         }
     }

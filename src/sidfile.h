@@ -1,0 +1,49 @@
+#ifndef SIDFILE_H
+#define SIDFILE_H
+
+#include "rack.h"
+#include "script.h"
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef struct {
+    char     magic[5];      /* "PSID" or "RSID" */
+    uint16_t version;
+    uint16_t songs;
+    uint16_t start_song;
+    char     name[33];
+    char     author[33];
+    char     released[33];
+    bool     is_ntsc;
+    uint16_t second_sid_addr; /* 0 if single SID */
+} SidFileInfo;
+
+/*
+ * Read an HVSC .sid (PSID/RSID) file, emulate its 6502 init/play routines for
+ * `seconds` seconds (default 60 if <= 0), and convert the captured SID
+ * register writes into an allocated .rslab script string (`*out_rslab`).
+ * Caller must free(*out_rslab).
+ */
+bool sidfile_import_to_rslab(
+    const char *path,
+    int song_num,           /* 1-based; <=0 uses header start_song */
+    int seconds,            /* capture duration; <=0 defaults to 60 */
+    char **out_rslab,
+    SidFileInfo *out_info,
+    char *err_buf,
+    int err_len
+);
+
+/*
+ * Export a SidScript (.rslab) as a standard PSID v2 .sid file (50 Hz PAL).
+ */
+bool sidfile_export_from_script(
+    const SidScript *sc,
+    const char *out_path,
+    const char *title,
+    const char *author,
+    char *err_buf,
+    int err_len
+);
+
+#endif /* SIDFILE_H */

@@ -1,4 +1,5 @@
 #include "cli.h"
+#include "sidfile.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,7 +60,10 @@ void cli_print_help(void) {
     printf("  pan <v:1-N> <0-255|L|C|R>  Set voice stereo pan\n");
     printf("  preset <list|0..6|name>    Load a SID sound preset\n");
     printf("  demo <play|stop>           Play/stop built-in demo (SID/YM2612/YM2608)\n");
-    printf("  load <file.rslab>          Load & run a Retro Sound Lab script\n");
+    printf("  load <file.rslab|.sid>     Load & run a .rslab script or HVSC .sid file\n");
+    printf("  loadsid <file.sid> [song] [secs]   Import HVSC .sid into .rslab and play\n");
+    printf("  savesid <file.sid> [title]         Export loaded script as PSID v2 .sid\n");
+    printf("  sid2rslab <in.sid> <out.rslab> [song] [secs]  Convert .sid -> .rslab file\n");
     printf("  run / stop                 Start or stop loaded script\n");
     printf("  fields                     List all bitfields, rack syntax & symbols\n");
     printf("  reset                      Reset all chips in rack\n");
@@ -485,9 +489,99 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         return true;
     }
 
+    if (strcmp(cmd, "loadsid") == 0 ||
+        (strcmp(cmd, "load") == 0 && argc >= 2 && strlen(argv[1]) > 4 &&
+         strcasecmp(argv[1] + strlen(argv[1]) - 4, ".sid") == 0)) {
+        if (argc < 2) {
+            if (out_buf) snprintf(out_buf, out_len, "Usage: loadsid <file.sid> [song] [secs]");
+            return true;
+        }
+        long song = 0, secs = 60;
+        if (argc >= 3) parse_num(argv[2], &song);
+        if (argc >= 4) parse_num(argv[3], &secs);
+
+        char *rslab_txt = NULL;
+        SidFileInfo info;
+        char err[160] = {0};
+        if (!sidfile_import_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, err, sizeof(err))) {
+            if (out_buf) snprintf(out_buf, out_len, "SID error: %s", err);
+            return true;
+        }
+
+        SDL_LockMutex(ctx->lock);
+        script_stop_demo(ctx->script, ctx->rack);
+        script_init(ctx->script);
+        snprintf(ctx->script->filename, sizeof(ctx->script->filename), "%s", argv[1]);
+        bool ok = script_parse_text(ctx->script, ctx->rack, rslab_txt, err, sizeof(err));
+        if (ok) {
+            ctx->script->loaded = true;
+            ctx->script->running = (ctx->script->num_blocks > 0);
+            script_reset_playback(ctx->script);
+        }
+        int nblk = ctx->script->num_blocks;
+        SDL_UnlockMutex(ctx->lock);
+        free(rslab_txt);
+
+        if (ok) {
+            if (out_buf) snprintf(out_buf, out_len, "SID '%s' by %s (%d frames -> .rslab)",
+                                  info.name[0] ? info.name : argv[1],
+                                  info.author[0] ? info.author : "Unknown", nblk);
+        } else {
+            if (out_buf) snprintf(out_buf, out_len, "Converted parse error: %s", err);
+        }
+        return true;
+    }
+
+    if (strcmp(cmd, "savesid") == 0) {
+        if (argc < 2) {
+            if (out_buf) snprintf(out_buf, out_len, "Usage: savesid <out.sid> [title] [author]");
+            return true;
+        }
+        const char *title = (argc >= 3) ? argv[2] : "Retro Sound Lab Tune";
+        const char *author = (argc >= 4) ? argv[3] : "Retro Sound Lab";
+        char err[160] = {0};
+        SDL_LockMutex(ctx->lock);
+        bool ok = sidfile_export_from_script(ctx->script, argv[1], title, author, err, sizeof(err));
+        SDL_UnlockMutex(ctx->lock);
+        if (ok) {
+            if (out_buf) snprintf(out_buf, out_len, "Exported PSID v2 to '%s'", argv[1]);
+        } else {
+            if (out_buf) snprintf(out_buf, out_len, "Export error: %s", err);
+        }
+        return true;
+    }
+
+    if (strcmp(cmd, "sid2rslab") == 0) {
+        if (argc < 3) {
+            if (out_buf) snprintf(out_buf, out_len, "Usage: sid2rslab <in.sid> <out.rslab> [song] [secs]");
+            return true;
+        }
+        long song = 0, secs = 60;
+        if (argc >= 4) parse_num(argv[3], &song);
+        if (argc >= 5) parse_num(argv[4], &secs);
+        char *rslab_txt = NULL;
+        SidFileInfo info;
+        char err[160] = {0};
+        if (!sidfile_import_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, err, sizeof(err))) {
+            if (out_buf) snprintf(out_buf, out_len, "SID error: %s", err);
+            return true;
+        }
+        FILE *f = fopen(argv[2], "wb");
+        if (!f) {
+            free(rslab_txt);
+            if (out_buf) snprintf(out_buf, out_len, "Cannot write '%s'", argv[2]);
+            return true;
+        }
+        fwrite(rslab_txt, 1, strlen(rslab_txt), f);
+        fclose(f);
+        free(rslab_txt);
+        if (out_buf) snprintf(out_buf, out_len, "Converted '%s' -> '%s'", argv[1], argv[2]);
+        return true;
+    }
+
     if (strcmp(cmd, "load") == 0) {
         if (argc < 2) {
-            if (out_buf) snprintf(out_buf, out_len, "Usage: load <file.rslab>");
+            if (out_buf) snprintf(out_buf, out_len, "Usage: load <file.rslab|.sid>");
             return true;
         }
         char err[160] = {0};

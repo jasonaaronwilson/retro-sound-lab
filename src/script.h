@@ -66,7 +66,7 @@ typedef struct {
 } ScriptAssign;
 
 #define SCRIPT_MAX_ASSIGNS_PER_BLOCK 32
-#define SCRIPT_MAX_BLOCKS            128
+#define SCRIPT_MAX_BLOCKS            4096
 
 typedef struct {
     ScriptTrigType trig_type;
