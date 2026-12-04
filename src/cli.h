@@ -1,13 +1,13 @@
 #ifndef CLI_H
 #define CLI_H
 
-#include "sid.h"
+#include "rack.h"
 #include "script.h"
 #include <SDL2/SDL.h>
 #include <stdbool.h>
 
 typedef struct {
-    SidChip   *sid;
+    SoundRack *rack;
     SidScript *script;
     SDL_mutex *lock;
     bool      *quit_flag;

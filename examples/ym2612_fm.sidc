@@ -1,0 +1,44 @@
+// YM2612 (OPN2) 6-Channel FM Example
+// Uses abstract frequency/wave/ADSR alongside FM algo & feedback
+
+chip = YM2612;
+
+bpm = 128;
+loop_beats = 4;
+vol = MAX_VOLUME;
+stereo = STEREO_ON;
+
+// v1: FM Brass Lead (Left)
+v1.wave = SAW; v1.algo = 4; v1.fb = 6; v1.pan = PAN_LEFT;
+v1.attack = ATK_INSTANT; v1.decay = DEC_MED; v1.sustain = SUS_HALF; v1.release = REL_FAST;
+
+// v2: FM Deep Bass (Center)
+v2.wave = PULSE; v2.algo = 4; v2.fb = 4; v2.pan = PAN_CENTER;
+v2.attack = ATK_INSTANT; v2.decay = DEC_FAST; v2.sustain = SUS_HALF; v2.release = REL_FAST;
+
+// v3: FM E-Piano Chord (Right)
+v3.wave = TRI; v3.algo = 4; v3.fb = 0; v3.pan = PAN_RIGHT;
+v3.attack = ATK_INSTANT; v3.decay = DEC_SLOW; v3.sustain = SUS_HALF; v3.release = REL_MED;
+
+beat(0) {
+    v1.freq = E4; v1.gate = ON;
+    v2.freq = E2; v2.gate = ON;
+    v3.freq = B4; v3.gate = ON;
+}
+beat(1) {
+    v1.freq = G4;
+    v2.freq = E3;
+}
+beat(2) {
+    v1.freq = B4;
+    v2.freq = C2;
+    v3.freq = G4;
+}
+beat(3) {
+    v1.freq = D5;
+    v2.freq = D2;
+    v3.freq = A4;
+}
+beat(4) - milli(15) {
+    v1.gate = OFF; v2.gate = OFF; v3.gate = OFF;
+}

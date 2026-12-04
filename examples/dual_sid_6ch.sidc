@@ -1,0 +1,46 @@
+// Dual-SID 6-Channel Stereo Example
+// Chip 0 (v1..v3) -> Left channel, Chip 1 (v4..v6) -> Right channel
+
+chip[0] = SID, LEFT;
+chip[1] = SID, RIGHT;
+
+bpm = 120;
+loop_beats = 4;
+vol = MAX_VOLUME;
+stereo = STEREO_ON;
+
+// Left SID: Lead + Bass + Arp
+v1.wave = PULSE; v1.pw = PW_NARROW; v1.attack = ATK_INSTANT; v1.decay = DEC_MED; v1.sustain = SUS_HALF; v1.release = REL_FAST;
+v2.wave = SAW;   v2.attack = ATK_INSTANT; v2.decay = DEC_FAST; v2.sustain = SUS_HALF; v2.release = REL_FAST;
+v3.wave = TRI;   v3.attack = ATK_INSTANT; v3.decay = DEC_FAST; v3.sustain = SUS_ZERO; v3.release = REL_FAST;
+
+// Right SID: Harmony + Counter-Bass + Noise Hat
+v4.wave = PULSE; v4.pw = PW_SQUARE; v4.attack = ATK_INSTANT; v4.decay = DEC_MED; v4.sustain = SUS_HALF; v4.release = REL_FAST;
+v5.wave = SAW;   v5.attack = ATK_INSTANT; v5.decay = DEC_FAST; v5.sustain = SUS_HALF; v5.release = REL_FAST;
+v6.wave = NOISE; v6.attack = ATK_INSTANT; v6.decay = DEC_FAST; v6.sustain = SUS_ZERO; v6.release = REL_FAST;
+
+beat(0) {
+    v1.freq = A4; v1.gate = ON;
+    v2.freq = A2; v2.gate = ON;
+    v4.freq = C5; v4.gate = ON;
+    v5.freq = E3; v5.gate = ON;
+}
+beat(1) {
+    v3.freq = E5; v3.gate = ON;
+    v6.freq = C6; v6.gate = ON;
+}
+beat(1) + milli(40) {
+    v3.gate = OFF; v6.gate = OFF;
+}
+beat(2) {
+    v1.freq = E5; v4.freq = G5;
+    v2.freq = F2; v5.freq = C3;
+}
+beat(3) {
+    v1.freq = D5; v4.freq = F5;
+    v6.freq = D6; v6.gate = ON;
+}
+beat(4) - milli(15) {
+    v1.gate = OFF; v2.gate = OFF; v3.gate = OFF;
+    v4.gate = OFF; v5.gate = OFF; v6.gate = OFF;
+}

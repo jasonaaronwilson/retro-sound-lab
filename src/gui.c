@@ -78,16 +78,12 @@ static const int black_semis[7] = {1, 3, -1, 6, 8, 10, -1};
 
 static void trigger_piano_note(CliContext *cli, int voice, int midi, bool gate_on) {
     SDL_LockMutex(cli->lock);
-    int b = voice * 7;
     if (gate_on) {
         double hz = 440.0 * pow(2.0, (midi - 69) / 12.0);
-        sid_set_voice_freq_hz(cli->sid, voice, hz);
-        uint8_t ctrl = cli->sid->regs[b + 4];
-        if ((ctrl & 0xF0) == 0) ctrl |= SID_CTRL_PULSE;
-        sid_poke(cli->sid, (uint16_t)(b + 4), ctrl | SID_CTRL_GATE);
+        rack_set_voice_freq_hz(cli->rack, voice, hz);
+        rack_set_voice_gate(cli->rack, voice, true);
     } else {
-        uint8_t ctrl = cli->sid->regs[b + 4];
-        sid_poke(cli->sid, (uint16_t)(b + 4), ctrl & ~SID_CTRL_GATE);
+        rack_set_voice_gate(cli->rack, voice, false);
     }
     SDL_UnlockMutex(cli->lock);
 }
@@ -101,7 +97,6 @@ static int piano_hit_test(int mx, int my) {
     int bw = (ww * 6) / 10;
     int bh = (ph * 6) / 10;
 
-    /* Check black keys first (on top) */
     if (my < py + bh) {
         for (int i = 0; i < num_white - 1; i++) {
             int oct = i / 7;
@@ -126,7 +121,6 @@ static int piano_hit_test(int mx, int my) {
 
 static int key_to_midi(SDL_Keycode sym) {
     switch (sym) {
-        /* Lower octave C3..B3 */
         case SDLK_z: return 48; case SDLK_s: return 49;
         case SDLK_x: return 50; case SDLK_d: return 51;
         case SDLK_c: return 52;
@@ -134,7 +128,6 @@ static int key_to_midi(SDL_Keycode sym) {
         case SDLK_b: return 55; case SDLK_h: return 56;
         case SDLK_n: return 57; case SDLK_j: return 58;
         case SDLK_m: return 59;
-        /* Upper octave C4..B4 */
         case SDLK_q: return 60; case SDLK_2: return 61;
         case SDLK_w: return 62; case SDLK_3: return 63;
         case SDLK_e: return 64;
@@ -151,11 +144,12 @@ bool gui_init(GuiState *gui) {
     gui->active_piano_midi = -1;
     gui->mouse_piano_midi = -1;
     gui->active_voice = 0;
+    gui->voice_bank = 0;
     snprintf(gui->status_msg, sizeof(gui->status_msg),
-             "Ready! Play keys (Z-M / Q-U), click UI, or type POKE commands below or in terminal.");
+             "Ready! Keys (Z-M/Q-U), click CHIPS to switch SID/YM2612/YM2608, or type commands.");
 
     gui->window = SDL_CreateWindow(
-        "Retro Sound Lab - Stereo SID+ ($D400-$D420)",
+        "Retro Sound Lab - Multi-Chip Rack (SID / YM2612 / YM2608)",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         WIN_W, WIN_H, SDL_WINDOW_SHOWN
     );
@@ -177,6 +171,27 @@ void gui_destroy(GuiState *gui) {
     SDL_StopTextInput();
     if (gui->renderer) SDL_DestroyRenderer(gui->renderer);
     if (gui->window) SDL_DestroyWindow(gui->window);
+}
+
+static void cycle_rack_preset(GuiState *gui, CliContext *cli) {
+    SDL_LockMutex(cli->lock);
+    cli->script->running = false;
+    if (cli->rack->num_chips == 1 && cli->rack->chips[0].type == CHIP_SID) {
+        rack_set_multi(cli->rack, 2, CHIP_SID);
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "Rack: 2x SID (L/R Stereo, 6 channels)");
+    } else if (cli->rack->num_chips == 2 && cli->rack->chips[0].type == CHIP_SID) {
+        rack_set_single(cli->rack, CHIP_YM2612, CH_ROUTE_MONO);
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "Rack: 1x YM2612 OPN2 (6 FM channels)");
+    } else if (cli->rack->num_chips == 1 && cli->rack->chips[0].type == CHIP_YM2612) {
+        rack_set_single(cli->rack, CHIP_YM2608, CH_ROUTE_MONO);
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "Rack: 1x YM2608 OPNA (6 FM + 3 SSG = 9 channels)");
+    } else {
+        rack_set_single(cli->rack, CHIP_SID, CH_ROUTE_MONO);
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "Rack: 1x SID (3 channels)");
+    }
+    gui->voice_bank = 0;
+    gui->active_voice = 0;
+    SDL_UnlockMutex(cli->lock);
 }
 
 bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
@@ -226,24 +241,27 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        /* Global shortcuts when command bar not focused */
         if (sym == SDLK_RETURN || sym == SDLK_SLASH || sym == SDLK_COLON || sym == SDLK_TAB) {
             gui->cmd_focused = true;
             return true;
         }
         if (sym == SDLK_SPACE) {
             SDL_LockMutex(cli->lock);
-            if (cli->sid->demo_playing) sid_demo_stop(cli->sid);
-            else sid_demo_start(cli->sid);
-            bool playing = cli->sid->demo_playing;
-            SDL_UnlockMutex(cli->lock);
-            snprintf(gui->status_msg, sizeof(gui->status_msg), "Demo: %s", playing ? "PLAYING" : "STOPPED");
+            if (cli->rack->chips[0].type == CHIP_SID) {
+                SidChip *sid = &cli->rack->chips[0].sid;
+                if (sid->demo_playing) sid_demo_stop(sid);
+                else sid_demo_start(sid);
+                bool playing = sid->demo_playing;
+                SDL_UnlockMutex(cli->lock);
+                snprintf(gui->status_msg, sizeof(gui->status_msg), "Demo: %s", playing ? "PLAYING" : "STOPPED");
+            } else {
+                SDL_UnlockMutex(cli->lock);
+            }
             return true;
         }
-        if (sym == SDLK_1 || sym == SDLK_KP_1) { gui->active_voice = 0; return true; }
-        if (sym == SDLK_F1) { gui->active_voice = 0; return true; }
-        if (sym == SDLK_F2) { gui->active_voice = 1; return true; }
-        if (sym == SDLK_F3) { gui->active_voice = 2; return true; }
+        if (sym == SDLK_F1) { gui->active_voice = gui->voice_bank * 3 + 0; return true; }
+        if (sym == SDLK_F2) { gui->active_voice = gui->voice_bank * 3 + 1; return true; }
+        if (sym == SDLK_F3) { gui->active_voice = gui->voice_bank * 3 + 2; return true; }
 
         int midi = key_to_midi(sym);
         if (midi >= 0) {
@@ -263,53 +281,70 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
     if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
         int mx = ev->button.x, my = ev->button.y;
 
-        /* Command bar focus */
         gui->cmd_focused = pt_in(mx, my, 16, 712, 1008, 24);
 
-        /* Header buttons */
+        /* Rack / Chip cycle button */
+        if (pt_in(mx, my, 360, 8, 170, 24)) {
+            cycle_rack_preset(gui, cli);
+            return true;
+        }
+
+        /* Stereo button */
         if (pt_in(mx, my, 540, 8, 130, 24)) {
             SDL_LockMutex(cli->lock);
-            bool next = !sid_is_stereo(cli->sid);
-            sid_set_stereo(cli->sid, next);
+            bool next = !cli->rack->stereo;
+            rack_set_stereo(cli->rack, next);
             SDL_UnlockMutex(cli->lock);
             snprintf(gui->status_msg, sizeof(gui->status_msg), "Stereo: %s", next ? "ON" : "OFF");
             return true;
         }
+
+        /* Demo button */
         if (pt_in(mx, my, 680, 8, 110, 24)) {
             SDL_LockMutex(cli->lock);
-            if (cli->sid->demo_playing) sid_demo_stop(cli->sid);
-            else sid_demo_start(cli->sid);
-            bool playing = cli->sid->demo_playing;
-            SDL_UnlockMutex(cli->lock);
-            snprintf(gui->status_msg, sizeof(gui->status_msg), "Demo: %s", playing ? "PLAYING" : "STOPPED");
+            if (cli->rack->chips[0].type == CHIP_SID) {
+                SidChip *sid = &cli->rack->chips[0].sid;
+                if (sid->demo_playing) sid_demo_stop(sid);
+                else sid_demo_start(sid);
+                bool playing = sid->demo_playing;
+                SDL_UnlockMutex(cli->lock);
+                snprintf(gui->status_msg, sizeof(gui->status_msg), "Demo: %s", playing ? "PLAYING" : "STOPPED");
+            } else {
+                SDL_UnlockMutex(cli->lock);
+                snprintf(gui->status_msg, sizeof(gui->status_msg), "Demo requires SID in slot 0.");
+            }
             return true;
         }
+
+        /* Reset button */
         if (pt_in(mx, my, 800, 8, 70, 24)) {
             SDL_LockMutex(cli->lock);
-            sid_reset(cli->sid);
+            cli->script->running = false;
+            rack_reset(cli->rack);
             SDL_UnlockMutex(cli->lock);
-            snprintf(gui->status_msg, sizeof(gui->status_msg), "Chip reset.");
+            snprintf(gui->status_msg, sizeof(gui->status_msg), "Rack reset.");
             return true;
         }
+
         /* Vol - / + */
         if (pt_in(mx, my, 960, 8, 24, 24)) {
             SDL_LockMutex(cli->lock);
-            uint8_t v = cli->sid->regs[0x18] & 0x0F;
+            uint8_t v = cli->rack->master_vol;
             if (v > 0) v--;
-            sid_poke(cli->sid, 0x18, (cli->sid->regs[0x18] & 0xF0) | v);
+            rack_set_vol(cli->rack, v);
             SDL_UnlockMutex(cli->lock);
             return true;
         }
         if (pt_in(mx, my, 992, 8, 24, 24)) {
             SDL_LockMutex(cli->lock);
-            uint8_t v = cli->sid->regs[0x18] & 0x0F;
+            uint8_t v = cli->rack->master_vol;
             if (v < 15) v++;
-            sid_poke(cli->sid, 0x18, (cli->sid->regs[0x18] & 0xF0) | v);
+            rack_set_vol(cli->rack, v);
             SDL_UnlockMutex(cli->lock);
             return true;
         }
 
-        /* Preset buttons (x=548..1016, y=72..126) */
+        /* Preset buttons (SID slot 0) */
         for (int p = 0; p < PRESET_COUNT; p++) {
             int col = p % 4;
             int row = p / 4;
@@ -317,83 +352,121 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             int by = 74 + row * 28;
             if (pt_in(mx, my, bx, by, 112, 22)) {
                 SDL_LockMutex(cli->lock);
-                sid_demo_stop(cli->sid);
-                sid_load_preset(cli->sid, (SidPreset)p);
+                if (cli->rack->chips[0].type == CHIP_SID) {
+                    sid_demo_stop(&cli->rack->chips[0].sid);
+                    sid_load_preset(&cli->rack->chips[0].sid, (SidPreset)p);
+                    snprintf(gui->status_msg, sizeof(gui->status_msg), "Loaded SID preset: %s", sid_preset_name((SidPreset)p));
+                } else {
+                    /* Apply abstract wave/ADSR preset to YM channel 0 */
+                    if (p == PRESET_BASS) rack_set_voice_wave(cli->rack, 0, SID_CTRL_SAW);
+                    else if (p == PRESET_PAD) rack_set_voice_wave(cli->rack, 0, SID_CTRL_TRI);
+                    else if (p == PRESET_NOISE_DRUM) rack_set_voice_wave(cli->rack, 0, SID_CTRL_NOISE);
+                    else rack_set_voice_wave(cli->rack, 0, SID_CTRL_PULSE);
+                    snprintf(gui->status_msg, sizeof(gui->status_msg), "Applied timbre to v1");
+                }
                 SDL_UnlockMutex(cli->lock);
-                snprintf(gui->status_msg, sizeof(gui->status_msg), "Loaded preset: %s", sid_preset_name((SidPreset)p));
                 return true;
             }
         }
 
-        /* Filter LP/BP/HP toggles */
+        /* Voice bank < > buttons (x=960..1024, y=162..184) */
+        if (pt_in(mx, my, 956, 158, 28, 22)) {
+            if (gui->voice_bank > 0) gui->voice_bank--;
+            return true;
+        }
+        if (pt_in(mx, my, 988, 158, 28, 22)) {
+            SDL_LockMutex(cli->lock);
+            int max_b = (rack_total_voices(cli->rack) - 1) / 3;
+            SDL_UnlockMutex(cli->lock);
+            if (gui->voice_bank < max_b) gui->voice_bank++;
+            return true;
+        }
+
+        /* Filter LP/BP/HP toggles (apply to all SIDs) */
         const uint8_t fbits[3] = {SID_FILT_LP, SID_FILT_BP, SID_FILT_HP};
         for (int i = 0; i < 3; i++) {
             if (pt_in(mx, my, 548 + i * 44, 158, 38, 20)) {
                 SDL_LockMutex(cli->lock);
-                sid_poke(cli->sid, 0x18, cli->sid->regs[0x18] ^ fbits[i]);
+                for (int c = 0; c < cli->rack->num_chips; c++) {
+                    if (cli->rack->chips[c].type == CHIP_SID) {
+                        sid_poke(&cli->rack->chips[c].sid, 0x18, cli->rack->chips[c].sid.regs[0x18] ^ fbits[i]);
+                    }
+                }
                 SDL_UnlockMutex(cli->lock);
                 return true;
             }
         }
-        /* Filter voice route toggles F1/F2/F3 */
         for (int i = 0; i < 3; i++) {
             if (pt_in(mx, my, 700 + i * 36, 158, 30, 20)) {
                 SDL_LockMutex(cli->lock);
-                sid_poke(cli->sid, 0x17, cli->sid->regs[0x17] ^ (1 << i));
+                if (cli->rack->chips[0].type == CHIP_SID) {
+                    sid_poke(&cli->rack->chips[0].sid, 0x17, cli->rack->chips[0].sid.regs[0x17] ^ (1 << i));
+                }
                 SDL_UnlockMutex(cli->lock);
                 return true;
             }
         }
 
         /* Voice panels (y=200..360) */
-        for (int v = 0; v < 3; v++) {
-            int vx = 16 + v * 340;
+        for (int slot = 0; slot < 3; slot++) {
+            int gv = gui->voice_bank * 3 + slot;
+            int vx = 16 + slot * 340;
             int vy = 200;
             if (!pt_in(mx, my, vx, vy, 328, 160)) continue;
 
-            /* Click header to select active keyboard voice */
+            SDL_LockMutex(cli->lock);
+            int tv = rack_total_voices(cli->rack);
+            if (gv >= tv) { SDL_UnlockMutex(cli->lock); continue; }
+
             if (pt_in(mx, my, vx, vy, 328, 26)) {
-                gui->active_voice = v;
+                gui->active_voice = gv;
+                SDL_UnlockMutex(cli->lock);
                 return true;
             }
 
-            /* Waveform badges */
             const uint8_t wbits[4] = {SID_CTRL_TRI, SID_CTRL_SAW, SID_CTRL_PULSE, SID_CTRL_NOISE};
             for (int w = 0; w < 4; w++) {
                 if (pt_in(mx, my, vx + 12 + w * 46, vy + 52, 40, 20)) {
-                    SDL_LockMutex(cli->lock);
-                    uint16_t addr = (uint16_t)(v * 7 + 4);
-                    sid_poke(cli->sid, addr, cli->sid->regs[addr] ^ wbits[w]);
+                    int c, lv;
+                    if (rack_map_voice(cli->rack, gv, &c, &lv) && cli->rack->chips[c].type == CHIP_SID) {
+                        uint16_t addr = (uint16_t)(lv * 7 + 4);
+                        sid_poke(&cli->rack->chips[c].sid, addr, cli->rack->chips[c].sid.regs[addr] ^ wbits[w]);
+                    } else {
+                        rack_set_voice_wave(cli->rack, gv, wbits[w]);
+                    }
                     SDL_UnlockMutex(cli->lock);
                     return true;
                 }
             }
 
-            /* Flag badges: GATE, SYNC, RING */
             const uint8_t cbits[3] = {SID_CTRL_GATE, SID_CTRL_SYNC, SID_CTRL_RING};
-            for (int c = 0; c < 3; c++) {
-                if (pt_in(mx, my, vx + 12 + c * 56, vy + 78, 50, 20)) {
-                    SDL_LockMutex(cli->lock);
-                    uint16_t addr = (uint16_t)(v * 7 + 4);
-                    sid_poke(cli->sid, addr, cli->sid->regs[addr] ^ cbits[c]);
+            for (int cb = 0; cb < 3; cb++) {
+                if (pt_in(mx, my, vx + 12 + cb * 56, vy + 78, 50, 20)) {
+                    if (cb == 0) {
+                        rack_set_voice_gate(cli->rack, gv, !rack_get_voice_gate(cli->rack, gv));
+                    } else {
+                        int c, lv;
+                        if (rack_map_voice(cli->rack, gv, &c, &lv) && cli->rack->chips[c].type == CHIP_SID) {
+                            uint16_t addr = (uint16_t)(lv * 7 + 4);
+                            sid_poke(&cli->rack->chips[c].sid, addr, cli->rack->chips[c].sid.regs[addr] ^ cbits[cb]);
+                        }
+                    }
                     SDL_UnlockMutex(cli->lock);
                     return true;
                 }
             }
 
-            /* Pan slider (vx+12..vx+182, vy+132..152) */
             if (pt_in(mx, my, vx + 12, vy + 130, 170, 24)) {
                 int rel = mx - (vx + 12);
                 int pan = (rel * 255) / 169;
                 if (pan < 0) pan = 0; if (pan > 255) pan = 255;
-                SDL_LockMutex(cli->lock);
-                sid_set_pan(cli->sid, v, (uint8_t)pan);
+                rack_set_voice_pan(cli->rack, gv, (uint8_t)pan);
                 SDL_UnlockMutex(cli->lock);
                 return true;
             }
+            SDL_UnlockMutex(cli->lock);
         }
 
-        /* Piano click */
         int midi = piano_hit_test(mx, my);
         if (midi >= 0) {
             gui->mouse_piano_midi = midi;
@@ -413,23 +486,31 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
 }
 
 void gui_render(GuiState *gui, CliContext *cli) {
-    /* Snapshot chip state quickly under mutex */
-    SidChip snap;
+    SoundRack snap;
     SDL_LockMutex(cli->lock);
-    snap = *cli->sid;
+    snap = *cli->rack;
     SDL_UnlockMutex(cli->lock);
 
     SDL_Renderer *r = gui->renderer;
     set_col(r, C_BG);
     SDL_RenderClear(r);
 
-    bool stereo = sid_is_stereo(&snap);
-    uint8_t vol = snap.regs[0x18] & 0x0F;
+    bool stereo = snap.stereo;
+    uint8_t vol = snap.master_vol;
+    int total_v = rack_total_voices(&snap);
 
     /* 1. Top Header Bar */
     fill_rect(r, 0, 0, WIN_W, 38, C_PANEL);
     draw_rect(r, 0, 38, WIN_W, 1, C_BORDER);
-    draw_text(r, 16, 12, "RETRO SOUND LAB // STEREO SID+ ($D400-$D420)", C_CYAN, 1);
+    draw_text(r, 16, 12, "RETRO SOUND LAB // MULTI-CHIP RACK", C_CYAN, 1);
+
+    /* Rack / Chip button */
+    char rbuf[32];
+    snprintf(rbuf, sizeof(rbuf), "%dx %s (%dCH)",
+             snap.num_chips, chip_type_name(snap.chips[0].type), total_v);
+    fill_rect(r, 360, 8, 170, 24, C_ACCENT);
+    draw_rect(r, 360, 8, 170, 24, C_CYAN);
+    draw_text(r, 370, 16, rbuf, C_TEXT, 1);
 
     /* Stereo button */
     fill_rect(r, 540, 8, 130, 24, stereo ? (Color){24, 95, 55, 255} : (Color){105, 75, 20, 255});
@@ -437,9 +518,10 @@ void gui_render(GuiState *gui, CliContext *cli) {
     draw_text(r, 552, 16, stereo ? "STEREO: ON" : "STEREO: OFF", C_TEXT, 1);
 
     /* Demo button */
-    fill_rect(r, 680, 8, 110, 24, snap.demo_playing ? (Color){120, 35, 95, 255} : C_ACCENT);
-    draw_rect(r, 680, 8, 110, 24, snap.demo_playing ? C_MAGENTA : C_BORDER);
-    draw_text(r, 692, 16, snap.demo_playing ? "DEMO: STOP" : "DEMO: PLAY", C_TEXT, 1);
+    bool demo_on = (snap.chips[0].type == CHIP_SID && snap.chips[0].sid.demo_playing);
+    fill_rect(r, 680, 8, 110, 24, demo_on ? (Color){120, 35, 95, 255} : C_ACCENT);
+    draw_rect(r, 680, 8, 110, 24, demo_on ? C_MAGENTA : C_BORDER);
+    draw_text(r, 692, 16, demo_on ? "DEMO: STOP" : "DEMO: PLAY", C_TEXT, 1);
 
     /* Reset button */
     fill_rect(r, 800, 8, 70, 24, C_ACCENT);
@@ -469,16 +551,16 @@ void gui_render(GuiState *gui, CliContext *cli) {
 
         set_col(r, C_CYAN);
         for (int i = 1; i < sw; i++) {
-            int idx0 = (snap.scope_pos + (i - 1) * SID_SCOPE_LEN / sw) % SID_SCOPE_LEN;
-            int idx1 = (snap.scope_pos + i * SID_SCOPE_LEN / sw) % SID_SCOPE_LEN;
+            int idx0 = (snap.scope_pos + (i - 1) * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
+            int idx1 = (snap.scope_pos + i * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
             int y0 = mid_l - (int)(snap.scope_l[idx0] * 24.0f);
             int y1 = mid_l - (int)(snap.scope_l[idx1] * 24.0f);
             SDL_RenderDrawLine(r, sx + i - 1, y0, sx + i, y1);
         }
         set_col(r, C_MAGENTA);
         for (int i = 1; i < sw; i++) {
-            int idx0 = (snap.scope_pos + (i - 1) * SID_SCOPE_LEN / sw) % SID_SCOPE_LEN;
-            int idx1 = (snap.scope_pos + i * SID_SCOPE_LEN / sw) % SID_SCOPE_LEN;
+            int idx0 = (snap.scope_pos + (i - 1) * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
+            int idx1 = (snap.scope_pos + i * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
             int y0 = mid_r - (int)(snap.scope_r[idx0] * 24.0f);
             int y1 = mid_r - (int)(snap.scope_r[idx1] * 24.0f);
             SDL_RenderDrawLine(r, sx + i - 1, y0, sx + i, y1);
@@ -489,18 +571,18 @@ void gui_render(GuiState *gui, CliContext *cli) {
         SDL_RenderDrawLine(r, sx, mid_m, sx + sw, mid_m);
         set_col(r, C_GREEN);
         for (int i = 1; i < sw; i++) {
-            int idx0 = (snap.scope_pos + (i - 1) * SID_SCOPE_LEN / sw) % SID_SCOPE_LEN;
-            int idx1 = (snap.scope_pos + i * SID_SCOPE_LEN / sw) % SID_SCOPE_LEN;
+            int idx0 = (snap.scope_pos + (i - 1) * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
+            int idx1 = (snap.scope_pos + i * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
             int y0 = mid_m - (int)(snap.scope_l[idx0] * 48.0f);
             int y1 = mid_m - (int)(snap.scope_l[idx1] * 48.0f);
             SDL_RenderDrawLine(r, sx + i - 1, y0, sx + i, y1);
         }
     }
 
-    /* 3. Presets & Filter Panel */
+    /* 3. Presets, Filter & Voice Bank Panel */
     fill_rect(r, 536, 48, 488, 142, C_PANEL);
     draw_rect(r, 536, 48, 488, 142, C_BORDER);
-    draw_text(r, 548, 56, "PRESETS (CLICK TO LOAD):", C_DIM, 1);
+    draw_text(r, 548, 56, "TIMBRE PRESETS (CLICK TO LOAD):", C_DIM, 1);
 
     for (int p = 0; p < PRESET_COUNT; p++) {
         int col = p % 4;
@@ -512,125 +594,188 @@ void gui_render(GuiState *gui, CliContext *cli) {
         draw_text(r, bx + 8, by + 7, sid_preset_name((SidPreset)p), C_TEXT, 1);
     }
 
-    uint16_t fc = ((uint16_t)snap.regs[0x16] << 3) | (snap.regs[0x15] & 0x07);
-    uint8_t res = (snap.regs[0x17] >> 4) & 0x0F;
-    uint8_t route = snap.regs[0x17] & 0x07;
-    uint8_t fmode = snap.regs[0x18];
-    char fbuf[64];
-    snprintf(fbuf, sizeof(fbuf), "FILTER CUT:$%03X (%4d)  RES:%2d", fc, fc, res);
-    draw_text(r, 548, 138, fbuf, C_AMBER, 1);
+    if (snap.chips[0].type == CHIP_SID) {
+        const SidChip *sid0 = &snap.chips[0].sid;
+        uint16_t fc = ((uint16_t)sid0->regs[0x16] << 3) | (sid0->regs[0x15] & 0x07);
+        uint8_t res = (sid0->regs[0x17] >> 4) & 0x0F;
+        uint8_t route = sid0->regs[0x17] & 0x07;
+        uint8_t fmode = sid0->regs[0x18];
+        char fbuf[64];
+        snprintf(fbuf, sizeof(fbuf), "FILTER CUT:$%03X (%4d)  RES:%2d", fc, fc, res);
+        draw_text(r, 548, 138, fbuf, C_AMBER, 1);
 
-    const char *fnames[3] = {"LP", "BP", "HP"};
-    const uint8_t fbits[3] = {SID_FILT_LP, SID_FILT_BP, SID_FILT_HP};
-    for (int i = 0; i < 3; i++) {
-        bool on = (fmode & fbits[i]) != 0;
-        fill_rect(r, 548 + i * 44, 158, 38, 20, on ? (Color){40, 110, 80, 255} : C_BG);
-        draw_rect(r, 548 + i * 44, 158, 38, 20, on ? C_GREEN : C_BORDER);
-        draw_text(r, 558 + i * 44, 164, fnames[i], on ? C_TEXT : C_DIM, 1);
-    }
-    draw_text(r, 686, 164, "->", C_DIM, 1);
-    for (int i = 0; i < 3; i++) {
-        bool on = (route & (1 << i)) != 0;
-        char lbl[4];
-        snprintf(lbl, sizeof(lbl), "V%d", i + 1);
-        fill_rect(r, 700 + i * 36, 158, 30, 20, on ? (Color){40, 90, 130, 255} : C_BG);
-        draw_rect(r, 700 + i * 36, 158, 30, 20, on ? C_CYAN : C_BORDER);
-        draw_text(r, 707 + i * 36, 164, lbl, on ? C_TEXT : C_DIM, 1);
+        const char *fnames[3] = {"LP", "BP", "HP"};
+        const uint8_t fbits[3] = {SID_FILT_LP, SID_FILT_BP, SID_FILT_HP};
+        for (int i = 0; i < 3; i++) {
+            bool on = (fmode & fbits[i]) != 0;
+            fill_rect(r, 548 + i * 44, 158, 38, 20, on ? (Color){40, 110, 80, 255} : C_BG);
+            draw_rect(r, 548 + i * 44, 158, 38, 20, on ? C_GREEN : C_BORDER);
+            draw_text(r, 558 + i * 44, 164, fnames[i], on ? C_TEXT : C_DIM, 1);
+        }
+        draw_text(r, 686, 164, "->", C_DIM, 1);
+        for (int i = 0; i < 3; i++) {
+            bool on = (route & (1 << i)) != 0;
+            char lbl[4];
+            snprintf(lbl, sizeof(lbl), "V%d", i + 1);
+            fill_rect(r, 700 + i * 36, 158, 30, 20, on ? (Color){40, 90, 130, 255} : C_BG);
+            draw_rect(r, 700 + i * 36, 158, 30, 20, on ? C_CYAN : C_BORDER);
+            draw_text(r, 707 + i * 36, 164, lbl, on ? C_TEXT : C_DIM, 1);
+        }
+    } else {
+        draw_text(r, 548, 142, "FM 4-OP SYNTHESIS ACTIVE (YM2612/YM2608)", C_AMBER, 1);
     }
 
-    /* 4. Three Voice Cards */
-    for (int v = 0; v < 3; v++) {
-        int vx = 16 + v * 340;
+    /* Voice Bank selector */
+    char bbuf[24];
+    snprintf(bbuf, sizeof(bbuf), "BANK %d/%d", gui->voice_bank + 1, (total_v + 2) / 3);
+    draw_text(r, 868, 164, bbuf, C_DIM, 1);
+    fill_rect(r, 956, 158, 28, 22, C_ACCENT); draw_rect(r, 956, 158, 28, 22, C_BORDER);
+    draw_text(r, 966, 165, "<", C_TEXT, 1);
+    fill_rect(r, 988, 158, 28, 22, C_ACCENT); draw_rect(r, 988, 158, 28, 22, C_BORDER);
+    draw_text(r, 998, 165, ">", C_TEXT, 1);
+
+    /* 4. Three Voice Cards (for active voice_bank) */
+    for (int slot = 0; slot < 3; slot++) {
+        int gv = gui->voice_bank * 3 + slot;
+        int vx = 16 + slot * 340;
         int vy = 200;
-        int b = v * 7;
-        uint8_t ctrl = snap.regs[b + 4];
-        bool selected = (gui->active_voice == v);
-
         fill_rect(r, vx, vy, 328, 160, C_PANEL);
+
+        int c_idx = 0, lv = 0;
+        if (gv >= total_v || !rack_map_voice(&snap, gv, &c_idx, &lv)) {
+            draw_rect(r, vx, vy, 328, 160, C_BORDER);
+            draw_text(r, vx + 12, vy + 10, "(UNUSED SLOT)", C_DIM, 1);
+            continue;
+        }
+
+        const ChipSlot *cs = &snap.chips[c_idx];
+        bool selected = (gui->active_voice == gv);
         draw_rect(r, vx, vy, 328, 160, selected ? C_CYAN : C_BORDER);
 
         char hdr[48], nbuf[16];
-        double hz = sid_get_voice_freq_hz(&snap, v);
+        double hz = rack_get_voice_freq_hz(&snap, gv);
         sid_hz_to_note_name(hz, nbuf, sizeof(nbuf));
-        snprintf(hdr, sizeof(hdr), "VOICE %d %s", v + 1, selected ? "[KBD]" : "");
+        snprintf(hdr, sizeof(hdr), "V%d [%s:%s] %s",
+                 gv + 1, chip_type_name(cs->type), chip_route_name(cs->route),
+                 selected ? "[KBD]" : "");
         draw_text(r, vx + 12, vy + 10, hdr, selected ? C_CYAN : C_TEXT, 1);
 
         char freq_str[32];
         snprintf(freq_str, sizeof(freq_str), "%-3s %6.1f Hz", nbuf, hz);
         draw_text(r, vx + 12, vy + 30, freq_str, C_AMBER, 1);
 
-        /* Waveform toggles */
-        const char *wnames[4] = {"TRI", "SAW", "PLS", "NOI"};
-        const uint8_t wbits[4] = {SID_CTRL_TRI, SID_CTRL_SAW, SID_CTRL_PULSE, SID_CTRL_NOISE};
-        for (int w = 0; w < 4; w++) {
-            bool on = (ctrl & wbits[w]) != 0;
-            int bx = vx + 12 + w * 46;
-            fill_rect(r, bx, vy + 52, 40, 20, on ? (Color){40, 95, 130, 255} : C_BG);
-            draw_rect(r, bx, vy + 52, 40, 20, on ? C_CYAN : C_BORDER);
-            draw_text(r, bx + 8, vy + 58, wnames[w], on ? C_TEXT : C_DIM, 1);
-        }
+        bool gate_on = rack_get_voice_gate(&snap, gv);
 
-        /* Flag toggles */
-        const char *cnames[3] = {"GATE", "SYNC", "RING"};
-        const uint8_t cbits[3] = {SID_CTRL_GATE, SID_CTRL_SYNC, SID_CTRL_RING};
-        for (int c = 0; c < 3; c++) {
-            bool on = (ctrl & cbits[c]) != 0;
-            int bx = vx + 12 + c * 56;
-            Color fc_on = (c == 0) ? C_GREEN : C_MAGENTA;
-            fill_rect(r, bx, vy + 78, 50, 20, on ? (Color){35, 95, 60, 255} : C_BG);
-            draw_rect(r, bx, vy + 78, 50, 20, on ? fc_on : C_BORDER);
-            draw_text(r, bx + 9, vy + 84, cnames[c], on ? C_TEXT : C_DIM, 1);
-        }
+        if (cs->type == CHIP_SID) {
+            int b = lv * 7;
+            uint8_t ctrl = cs->sid.regs[b + 4];
+            const char *wnames[4] = {"TRI", "SAW", "PLS", "NOI"};
+            const uint8_t wbits[4] = {SID_CTRL_TRI, SID_CTRL_SAW, SID_CTRL_PULSE, SID_CTRL_NOISE};
+            for (int w = 0; w < 4; w++) {
+                bool on = (ctrl & wbits[w]) != 0;
+                int bx = vx + 12 + w * 46;
+                fill_rect(r, bx, vy + 52, 40, 20, on ? (Color){40, 95, 130, 255} : C_BG);
+                draw_rect(r, bx, vy + 52, 40, 20, on ? C_CYAN : C_BORDER);
+                draw_text(r, bx + 8, vy + 58, wnames[w], on ? C_TEXT : C_DIM, 1);
+            }
 
-        /* ADSR Bars + Live Envelope Meter (right side of card) */
-        uint8_t ad = snap.regs[b + 5], sr = snap.regs[b + 6];
-        int adsr[4] = {(ad >> 4) & 0xF, ad & 0xF, (sr >> 4) & 0xF, sr & 0xF};
-        const char *albls = "ADSR";
-        for (int k = 0; k < 4; k++) {
-            int bx = vx + 206 + k * 24;
-            int bh = 48;
-            int fh = (adsr[k] * bh) / 15;
-            fill_rect(r, bx, vy + 46, 16, bh, C_BG);
-            fill_rect(r, bx, vy + 46 + (bh - fh), 16, fh, C_AMBER);
-            draw_rect(r, bx, vy + 46, 16, bh, C_BORDER);
-            char cl[2] = {albls[k], 0};
-            draw_text(r, bx + 4, vy + 98, cl, C_DIM, 1);
-        }
-        /* Live env level bar */
-        int env_h = (int)(snap.voices[v].env_level * 48.0f);
-        fill_rect(r, vx + 304, vy + 46, 12, 48, C_BG);
-        fill_rect(r, vx + 304, vy + 46 + (48 - env_h), 12, env_h, C_GREEN);
-        draw_rect(r, vx + 304, vy + 46, 12, 48, C_BORDER);
+            const char *cnames[3] = {"GATE", "SYNC", "RING"};
+            const uint8_t cbits[3] = {SID_CTRL_GATE, SID_CTRL_SYNC, SID_CTRL_RING};
+            for (int c = 0; c < 3; c++) {
+                bool on = (ctrl & cbits[c]) != 0;
+                int bx = vx + 12 + c * 56;
+                Color fc_on = (c == 0) ? C_GREEN : C_MAGENTA;
+                fill_rect(r, bx, vy + 78, 50, 20, on ? (Color){35, 95, 60, 255} : C_BG);
+                draw_rect(r, bx, vy + 78, 50, 20, on ? fc_on : C_BORDER);
+                draw_text(r, bx + 9, vy + 84, cnames[c], on ? C_TEXT : C_DIM, 1);
+            }
 
-        /* Stereo Pan Slider */
-        uint8_t pan = snap.regs[0x1D + v];
-        char pbuf[24];
-        snprintf(pbuf, sizeof(pbuf), "PAN $%02X (%s)", pan, stereo ? (pan < 96 ? "L" : (pan > 160 ? "R" : "C")) : "MONO");
-        draw_text(r, vx + 12, vy + 114, pbuf, C_DIM, 1);
-        fill_rect(r, vx + 12, vy + 132, 170, 14, C_BG);
-        draw_rect(r, vx + 12, vy + 132, 170, 14, C_BORDER);
-        int knob_x = vx + 12 + (pan * 162) / 255;
-        fill_rect(r, knob_x, vy + 130, 8, 18, stereo ? C_CYAN : C_DIM);
+            uint8_t ad = cs->sid.regs[b + 5], sr = cs->sid.regs[b + 6];
+            int adsr[4] = {(ad >> 4) & 0xF, ad & 0xF, (sr >> 4) & 0xF, sr & 0xF};
+            const char *albls = "ADSR";
+            for (int k = 0; k < 4; k++) {
+                int bx = vx + 206 + k * 24;
+                int bh = 48;
+                int fh = (adsr[k] * bh) / 15;
+                fill_rect(r, bx, vy + 46, 16, bh, C_BG);
+                fill_rect(r, bx, vy + 46 + (bh - fh), 16, fh, C_AMBER);
+                draw_rect(r, bx, vy + 46, 16, bh, C_BORDER);
+                char cl[2] = {albls[k], 0};
+                draw_text(r, bx + 4, vy + 98, cl, C_DIM, 1);
+            }
+            int env_h = (int)(cs->sid.voices[lv].env_level * 48.0f);
+            fill_rect(r, vx + 304, vy + 46, 12, 48, C_BG);
+            fill_rect(r, vx + 304, vy + 46 + (48 - env_h), 12, env_h, C_GREEN);
+            draw_rect(r, vx + 304, vy + 46, 12, 48, C_BORDER);
+
+            uint8_t pan = cs->sid.regs[0x1D + lv];
+            char pbuf[24];
+            snprintf(pbuf, sizeof(pbuf), "PAN $%02X (%s)", pan, stereo ? (pan < 96 ? "L" : (pan > 160 ? "R" : "C")) : "MONO");
+            draw_text(r, vx + 12, vy + 114, pbuf, C_DIM, 1);
+            fill_rect(r, vx + 12, vy + 132, 170, 14, C_BG);
+            draw_rect(r, vx + 12, vy + 132, 170, 14, C_BORDER);
+            int knob_x = vx + 12 + (pan * 162) / 255;
+            fill_rect(r, knob_x, vy + 130, 8, 18, stereo ? C_CYAN : C_DIM);
+        } else {
+            /* YM2612 / YM2608 voice card */
+            const char *wnames[4] = {"TRI", "SAW", "PLS", "NOI"};
+            for (int w = 0; w < 4; w++) {
+                int bx = vx + 12 + w * 46;
+                fill_rect(r, bx, vy + 52, 40, 20, C_BG);
+                draw_rect(r, bx, vy + 52, 40, 20, C_BORDER);
+                draw_text(r, bx + 8, vy + 58, wnames[w], C_TEXT, 1);
+            }
+            fill_rect(r, vx + 12, vy + 78, 50, 20, gate_on ? (Color){35, 95, 60, 255} : C_BG);
+            draw_rect(r, vx + 12, vy + 78, 50, 20, gate_on ? C_GREEN : C_BORDER);
+            draw_text(r, vx + 21, vy + 84, "GATE", gate_on ? C_TEXT : C_DIM, 1);
+
+            if (lv < 6) {
+                char fm_info[32];
+                snprintf(fm_info, sizeof(fm_info), "FM ALGO:%d FB:%d", cs->ym.fm[lv].algo, cs->ym.fm[lv].feedback);
+                draw_text(r, vx + 72, vy + 84, fm_info, C_MAGENTA, 1);
+                float env_l = cs->ym.fm[lv].ops[3].env_level;
+                int env_h = (int)(env_l * 48.0f);
+                fill_rect(r, vx + 304, vy + 46, 12, 48, C_BG);
+                fill_rect(r, vx + 304, vy + 46 + (48 - env_h), 12, env_h, C_GREEN);
+                draw_rect(r, vx + 304, vy + 46, 12, 48, C_BORDER);
+            } else {
+                draw_text(r, vx + 72, vy + 84, "SSG SQUARE/NOISE", C_CYAN, 1);
+            }
+
+            uint8_t pan = 128;
+            if (lv < 6) {
+                uint8_t plr = cs->ym.fm[lv].pan_lr;
+                pan = (plr == 0x80) ? 0 : (plr == 0x40 ? 255 : 128);
+            } else {
+                pan = cs->ym.ssg[lv - 6].pan;
+            }
+            char pbuf[24];
+            snprintf(pbuf, sizeof(pbuf), "PAN $%02X (%s)", pan, stereo ? (pan < 96 ? "L" : (pan > 160 ? "R" : "C")) : "MONO");
+            draw_text(r, vx + 12, vy + 114, pbuf, C_DIM, 1);
+            fill_rect(r, vx + 12, vy + 132, 170, 14, C_BG);
+            draw_rect(r, vx + 12, vy + 132, 170, 14, C_BORDER);
+            int knob_x = vx + 12 + (pan * 162) / 255;
+            fill_rect(r, knob_x, vy + 130, 8, 18, stereo ? C_CYAN : C_DIM);
+        }
     }
 
     /* 5. Real-Time Frequency Spectrum Analyzer (512-pt FFT, log-spaced 50Hz..12kHz) */
     {
-        const int sx = 16, sy = 370, sw = 1008, sh = 98;
-        fill_rect(r, sx, sy, sw, sh, C_PANEL);
-        draw_rect(r, sx, sy, sw, sh, C_BORDER);
-        draw_text(r, sx + 8, sy + 6, "REAL-TIME FREQUENCY SPECTRUM (50 Hz - 12 kHz)", C_DIM, 1);
+        const int sxp = 16, sy = 370, swp = 1008, sh = 98;
+        fill_rect(r, sxp, sy, swp, sh, C_PANEL);
+        draw_rect(r, sxp, sy, swp, sh, C_BORDER);
+        draw_text(r, sxp + 8, sy + 6, "REAL-TIME FREQUENCY SPECTRUM (50 Hz - 12 kHz)", C_DIM, 1);
 
-        float re[SID_SCOPE_LEN], im[SID_SCOPE_LEN];
-        for (int i = 0; i < SID_SCOPE_LEN; i++) {
-            int idx = (snap.scope_pos + i) % SID_SCOPE_LEN;
+        float re[RACK_SCOPE_LEN], im[RACK_SCOPE_LEN];
+        for (int i = 0; i < RACK_SCOPE_LEN; i++) {
+            int idx = (snap.scope_pos + i) % RACK_SCOPE_LEN;
             float s = 0.5f * (snap.scope_l[idx] + snap.scope_r[idx]);
-            float win = 0.5f * (1.0f - cosf((float)(2.0 * M_PI * i / (SID_SCOPE_LEN - 1))));
+            float win = 0.5f * (1.0f - cosf((float)(2.0 * M_PI * i / (RACK_SCOPE_LEN - 1))));
             re[i] = s * win;
             im[i] = 0.0f;
         }
 
-        /* In-place radix-2 Cooley-Tukey FFT (N = 512) */
-        int n = SID_SCOPE_LEN;
+        int n = RACK_SCOPE_LEN;
         for (int i = 1, j = 0; i < n; i++) {
             int bit = n >> 1;
             for (; j & bit; bit >>= 1) j ^= bit;
@@ -659,10 +804,9 @@ void gui_render(GuiState *gui, CliContext *cli) {
         }
 
         double sr = snap.sample_rate > 0.0 ? snap.sample_rate : 44100.0;
-        const int gx = sx + 12, gy = sy + 18, gw = sw - 24, gh = sh - 32;
+        const int gx = sxp + 12, gy = sy + 18, gw = swp - 24, gh = sh - 32;
         fill_rect(r, gx, gy, gw, gh, C_BG);
 
-        /* Subtle dB grid lines */
         set_col(r, (Color){34, 38, 68, 255});
         SDL_RenderDrawLine(r, gx, gy + gh / 3, gx + gw, gy + gh / 3);
         SDL_RenderDrawLine(r, gx, gy + (2 * gh) / 3, gx + gw, gy + (2 * gh) / 3);
@@ -683,7 +827,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
                 if (m > max_mag) max_mag = m;
             }
             float db = 20.0f * log10f(max_mag + 1e-5f);
-            float norm = (db + 60.0f) / 60.0f; /* -60dB .. 0dB */
+            float norm = (db + 60.0f) / 60.0f;
             if (norm < 0.0f) norm = 0.0f;
             if (norm > 1.0f) norm = 1.0f;
 
@@ -709,7 +853,6 @@ void gui_render(GuiState *gui, CliContext *cli) {
             }
         }
 
-        /* Frequency axis labels */
         const double lbl_freqs[7] = {60, 125, 250, 500, 1000, 4000, 10000};
         const char  *lbl_names[7] = {"60", "125", "250", "500", "1k", "4k", "10k"};
         for (int i = 0; i < 7; i++) {
@@ -719,38 +862,74 @@ void gui_render(GuiState *gui, CliContext *cli) {
         }
     }
 
-    /* 6. Live Register Map ($D400-$D420) */
+    /* 6. Live Register / Chip Status Map */
     fill_rect(r, 16, 478, 1008, 130, C_PANEL);
     draw_rect(r, 16, 478, 1008, 130, C_BORDER);
-    draw_text(r, 24, 486, "LIVE SID+ REGISTER MAP ($D400-$D420)  [Click a Voice header or type 'poke <addr> <val>']", C_DIM, 1);
 
-    static const char *reg_names[SID_NUM_REGS] = {
-        "V1FL","V1FH","V1PL","V1PH","V1CR","V1AD","V1SR",
-        "V2FL","V2FH","V2PL","V2PH","V2CR","V2AD","V2SR",
-        "V3FL","V3FH","V3PL","V3PH","V3CR","V3AD","V3SR",
-        "FCUTL","FCUTH","FRESV","MODVL",
-        "POTX","POTY","OSC3","ENV3",
-        "V1PAN","V2PAN","V3PAN","STERO"
-    };
+    int view_chip = 0, dummy_lv = 0;
+    rack_map_voice(&snap, gui->voice_bank * 3, &view_chip, &dummy_lv);
+    if (snap.chips[view_chip].type == CHIP_SID) {
+        char rtitle[96];
+        snprintf(rtitle, sizeof(rtitle), "LIVE SID+ REGISTER MAP (Chip %d: %s)  [$D400-$D420]",
+                 view_chip, chip_route_name(snap.chips[view_chip].route));
+        draw_text(r, 24, 486, rtitle, C_DIM, 1);
 
-    for (int i = 0; i < SID_NUM_REGS; i++) {
-        int col = i % 11;
-        int row = i / 11;
-        int rx = 24 + col * 90;
-        int ry = 506 + row * 32;
-        uint8_t val = sid_peek(&snap, (uint16_t)(SID_BASE_ADDR + i));
+        static const char *reg_names[SID_NUM_REGS] = {
+            "V1FL","V1FH","V1PL","V1PH","V1CR","V1AD","V1SR",
+            "V2FL","V2FH","V2PL","V2PH","V2CR","V2AD","V2SR",
+            "V3FL","V3FH","V3PL","V3PH","V3CR","V3AD","V3SR",
+            "FCUTL","FCUTH","FRESV","MODVL",
+            "POTX","POTY","OSC3","ENV3",
+            "V1PAN","V2PAN","V3PAN","STERO"
+        };
+        for (int i = 0; i < SID_NUM_REGS; i++) {
+            int col = i % 11;
+            int row = i / 11;
+            int rx = 24 + col * 90;
+            int ry = 506 + row * 32;
+            uint8_t val = sid_peek(&snap.chips[view_chip].sid, (uint16_t)(SID_BASE_ADDR + i));
 
-        Color bg = (val != 0) ? (Color){36, 48, 86, 255} : C_BG;
-        Color vc = (val != 0) ? C_GREEN : C_DIM;
-        if (i >= 29) vc = C_CYAN;
-        fill_rect(r, rx, ry, 84, 26, bg);
-        draw_rect(r, rx, ry, 84, 26, C_BORDER);
+            Color bg = (val != 0) ? (Color){36, 48, 86, 255} : C_BG;
+            Color vc = (val != 0) ? C_GREEN : C_DIM;
+            if (i >= 29) vc = C_CYAN;
+            fill_rect(r, rx, ry, 84, 26, bg);
+            draw_rect(r, rx, ry, 84, 26, C_BORDER);
 
-        char top[16], bot[16];
-        snprintf(top, sizeof(top), "%02X:%s", i, reg_names[i]);
-        snprintf(bot, sizeof(bot), "$%02X", val);
-        draw_text(r, rx + 4, ry + 3, top, C_DIM, 1);
-        draw_text(r, rx + 4, ry + 14, bot, vc, 1);
+            char top[16], bot[16];
+            snprintf(top, sizeof(top), "%02X:%s", i, reg_names[i]);
+            snprintf(bot, sizeof(bot), "$%02X", val);
+            draw_text(r, rx + 4, ry + 3, top, C_DIM, 1);
+            draw_text(r, rx + 4, ry + 14, bot, vc, 1);
+        }
+    } else {
+        const YmChip *ym = &snap.chips[view_chip].ym;
+        char rtitle[96];
+        snprintf(rtitle, sizeof(rtitle), "LIVE %s FM/SSG CHANNEL MAP (Chip %d: %s)",
+                 chip_type_name(snap.chips[view_chip].type), view_chip,
+                 chip_route_name(snap.chips[view_chip].route));
+        draw_text(r, 24, 486, rtitle, C_DIM, 1);
+
+        int nv = ym_voice_count(ym);
+        for (int ch = 0; ch < nv; ch++) {
+            int col = ch % 3;
+            int row = ch / 3;
+            int rx = 24 + col * 332;
+            int ry = 506 + row * 32;
+            bool on = ym_get_voice_gate(ym, ch);
+            fill_rect(r, rx, ry, 320, 26, on ? (Color){36, 48, 86, 255} : C_BG);
+            draw_rect(r, rx, ry, 320, 26, C_BORDER);
+            char info[64];
+            if (ch < 6) {
+                snprintf(info, sizeof(info), "FM%d FN:$%03X B:%d ALG:%d FB:%d %s",
+                         ch + 1, ym->fm[ch].fnum, ym->fm[ch].block,
+                         ym->fm[ch].algo, ym->fm[ch].feedback, on ? "ON" : "off");
+            } else {
+                snprintf(info, sizeof(info), "SSG%d PER:$%03X %s %s",
+                         ch - 5, ym->ssg[ch - 6].period,
+                         ym->ssg[ch - 6].noise_on ? "NOI" : "TON", on ? "ON" : "off");
+            }
+            draw_text(r, rx + 8, ry + 9, info, on ? C_GREEN : C_DIM, 1);
+        }
     }
 
     /* 7. Interactive Piano Keyboard */

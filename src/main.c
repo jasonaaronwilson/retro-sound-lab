@@ -1,4 +1,4 @@
-#include "sid.h"
+#include "rack.h"
 #include "cli.h"
 #include "gui.h"
 #include <SDL2/SDL.h>
@@ -6,10 +6,10 @@
 #include <stdlib.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 7
+#define RETRO_SOUND_LAB_VERSION 8
 
 typedef struct {
-    SidChip   *sid;
+    SoundRack *rack;
     SidScript *script;
     SDL_mutex *lock;
 } AudioCtx;
@@ -20,8 +20,8 @@ static void audio_callback(void *userdata, Uint8 *stream, int len) {
     float *out = (float *)stream;
 
     SDL_LockMutex(actx->lock);
-    script_tick(actx->script, actx->sid, (double)num_frames / actx->sid->sample_rate);
-    sid_render_stereo(actx->sid, out, num_frames);
+    script_tick(actx->script, actx->rack, (double)num_frames / actx->rack->sample_rate);
+    rack_render_stereo(actx->rack, out, num_frames);
     SDL_UnlockMutex(actx->lock);
 }
 
@@ -33,15 +33,15 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    SidChip sid;
-    sid_init(&sid, 44100.0);
+    SoundRack rack;
+    rack_init(&rack, 44100.0);
 
     SidScript script;
     script_init(&script);
 
     if (argc >= 2) {
         char err[160] = {0};
-        if (!script_load_file(&script, &sid, argv[1], err, sizeof(err))) {
+        if (!script_load_file(&script, &rack, argv[1], err, sizeof(err))) {
             fprintf(stderr, "Failed to load script '%s': %s\n", argv[1], err);
         }
     }
@@ -53,7 +53,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    AudioCtx actx = { &sid, &script, lock };
+    AudioCtx actx = { &rack, &script, lock };
     SDL_AudioSpec want, have;
     SDL_zero(want);
     want.freq = 44100;
@@ -72,7 +72,7 @@ int main(int argc, char *argv[]) {
     }
     if (have.freq > 0) {
         SDL_LockMutex(lock);
-        sid.sample_rate = (double)have.freq;
+        rack.sample_rate = (double)have.freq;
         SDL_UnlockMutex(lock);
     }
 
@@ -86,7 +86,7 @@ int main(int argc, char *argv[]) {
     }
 
     bool quit_flag = false;
-    CliContext cli = { &sid, &script, lock, &quit_flag };
+    CliContext cli = { &rack, &script, lock, &quit_flag };
 
     SDL_Thread *cli_thread = SDL_CreateThread(cli_thread_func, "cli", &cli);
     if (cli_thread) {

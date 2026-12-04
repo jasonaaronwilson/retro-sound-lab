@@ -1,7 +1,7 @@
 #ifndef GUI_H
 #define GUI_H
 
-#include "sid.h"
+#include "rack.h"
 #include "cli.h"
 #include <SDL2/SDL.h>
 #include <stdbool.h>
@@ -19,7 +19,8 @@ typedef struct {
     /* Piano state */
     int  active_piano_midi; /* -1 if none */
     int  mouse_piano_midi;  /* -1 if none */
-    int  active_voice;      /* 0..2 for keyboard playing */
+    int  active_voice;      /* 0..23 for keyboard playing */
+    int  voice_bank;        /* 0..N (shows voices bank*3 .. bank*3+2) */
 
     /* Spectrum analyzer smoothing */
     #define GUI_SPEC_BARS 64

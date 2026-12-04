@@ -1,7 +1,7 @@
 #ifndef SCRIPT_H
 #define SCRIPT_H
 
-#include "sid.h"
+#include "rack.h"
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -24,8 +24,9 @@ typedef enum {
     BF_FILTER_RES,
     BF_FILTER_ROUTE,
     BF_STEREO,
-    /* Per-voice (v = 0..2) */
-    BF_FREQ,
+    /* Per-voice (v = 0..23) */
+    BF_FREQ,        /* Abstract frequency (Hz if is_hz, or SID word) */
+    BF_FREQ_HZ,     /* Explicit Hz */
     BF_FREQ_LO,
     BF_FREQ_HI,
     BF_PW,
@@ -47,6 +48,9 @@ typedef enum {
     BF_RELEASE,
     BF_PAN,
     BF_VOICE_FILT,
+    /* YM2612 / YM2608 FM extras */
+    BF_ALGO,
+    BF_FEEDBACK,
     /* Script meta */
     BF_BPM,
     BF_LOOP_BEATS,
@@ -55,8 +59,10 @@ typedef enum {
 
 typedef struct {
     BitfieldId field;
-    int        voice;   /* 0..2 for per-voice fields */
+    int        voice;   /* 0..23 for per-voice fields */
     uint32_t   value;
+    double     fvalue;  /* Hz for abstract frequency */
+    bool       is_hz;
 } ScriptAssign;
 
 #define SCRIPT_MAX_ASSIGNS_PER_BLOCK 32
@@ -89,19 +95,19 @@ void script_reset_playback(SidScript *sc);
 
 /*
  * Parse a script from text (file contents or inline snippet).
- * Immediate statements are executed right away if sid != NULL.
+ * Immediate statements and chip/rack configs are executed right away if rack != NULL.
  * Returns true on success; on error, writes message to err_buf.
  */
-bool script_parse_text(SidScript *sc, SidChip *sid, const char *text, char *err_buf, int err_len);
+bool script_parse_text(SidScript *sc, SoundRack *rack, const char *text, char *err_buf, int err_len);
 
 /* Load and parse a .sidc file */
-bool script_load_file(SidScript *sc, SidChip *sid, const char *path, char *err_buf, int err_len);
+bool script_load_file(SidScript *sc, SoundRack *rack, const char *path, char *err_buf, int err_len);
 
 /* Advance script clock by dt seconds and apply any triggered blocks */
-void script_tick(SidScript *sc, SidChip *sid, double dt);
+void script_tick(SidScript *sc, SoundRack *rack, double dt);
 
-/* Apply a single bitfield assignment to SidChip */
-void script_apply_assign(SidChip *sid, const ScriptAssign *a);
+/* Apply a single bitfield assignment to SoundRack */
+void script_apply_assign(SoundRack *rack, const ScriptAssign *a);
 
 /* Print available bitfields & symbolic constants to stdout */
 void script_print_fields(void);

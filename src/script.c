@@ -52,13 +52,15 @@ static bool lookup_symbol(const char *s, uint32_t *out) {
     return false;
 }
 
-static bool parse_atom_value(const char *s, BitfieldId field, uint32_t *out) {
+static bool parse_atom_value(const char *s, BitfieldId field, uint32_t *out, double *out_hz, bool *out_is_hz) {
     if (lookup_symbol(s, out)) return true;
 
-    /* Note literal for freq/note fields (e.g. C4, A#3, Eb2) */
-    if ((field == BF_FREQ) && isalpha((unsigned char)s[0])) {
+    /* Note literal for freq/note fields (e.g. C4, A#3, Eb2) -> abstract Hz! */
+    if ((field == BF_FREQ || field == BF_FREQ_HZ) && isalpha((unsigned char)s[0])) {
         double hz = sid_note_to_hz(s);
         if (hz > 0.0) {
+            *out_hz = hz;
+            *out_is_hz = true;
             double word = (hz * 16777216.0) / SID_CLOCK_PAL;
             if (word > 65535.0) word = 65535.0;
             *out = (uint32_t)(word + 0.5);
@@ -67,6 +69,17 @@ static bool parse_atom_value(const char *s, BitfieldId field, uint32_t *out) {
     }
 
     char *end = NULL;
+    if (field == BF_FREQ_HZ) {
+        double hz = strtod(s, &end);
+        if (end != s && (*end == '\0' || strcasecmp(end, "hz") == 0)) {
+            *out_hz = hz;
+            *out_is_hz = true;
+            *out = (uint32_t)hz;
+            return true;
+        }
+        return false;
+    }
+
     unsigned long v = 0;
     if (s[0] == '$') {
         if (!s[1]) return false;
@@ -87,22 +100,23 @@ static bool parse_atom_value(const char *s, BitfieldId field, uint32_t *out) {
     return true;
 }
 
-static bool parse_value_expr(const char *expr, BitfieldId field, uint32_t *out) {
+static bool parse_value_expr(const char *expr, BitfieldId field, uint32_t *out, double *out_hz, bool *out_is_hz) {
     char copy[128];
     snprintf(copy, sizeof(copy), "%s", expr);
     uint32_t acc = 0;
+    *out_hz = 0.0;
+    *out_is_hz = false;
     char *p = copy;
     bool any = false;
     while (*p) {
         char *bar = strchr(p, '|');
         if (bar) *bar = '\0';
-        /* trim whitespace */
         while (*p && isspace((unsigned char)*p)) p++;
         size_t len = strlen(p);
         while (len > 0 && isspace((unsigned char)p[len - 1])) p[--len] = '\0';
         if (*p) {
             uint32_t v = 0;
-            if (!parse_atom_value(p, field, &v)) return false;
+            if (!parse_atom_value(p, field, &v, out_hz, out_is_hz)) return false;
             acc |= v;
             any = true;
         }
@@ -115,33 +129,39 @@ static bool parse_value_expr(const char *expr, BitfieldId field, uint32_t *out) 
 
 static bool lookup_bitfield(const char *name, BitfieldId *out_id, int *out_voice) {
     *out_voice = 0;
-    const char *sub = name;
-    if ((name[0] == 'v' || name[0] == 'V') && (name[1] >= '1' && name[1] <= '3') && name[2] == '.') {
-        *out_voice = name[1] - '1';
-        sub = name + 3;
-        if (strcasecmp(sub, "freq") == 0 || strcasecmp(sub, "note") == 0) { *out_id = BF_FREQ; return true; }
-        if (strcasecmp(sub, "freq_lo") == 0) { *out_id = BF_FREQ_LO; return true; }
-        if (strcasecmp(sub, "freq_hi") == 0) { *out_id = BF_FREQ_HI; return true; }
-        if (strcasecmp(sub, "pw") == 0) { *out_id = BF_PW; return true; }
-        if (strcasecmp(sub, "pw_lo") == 0) { *out_id = BF_PW_LO; return true; }
-        if (strcasecmp(sub, "pw_hi") == 0) { *out_id = BF_PW_HI; return true; }
-        if (strcasecmp(sub, "ctrl") == 0) { *out_id = BF_CTRL; return true; }
-        if (strcasecmp(sub, "wave") == 0) { *out_id = BF_WAVE; return true; }
-        if (strcasecmp(sub, "tri") == 0) { *out_id = BF_TRI; return true; }
-        if (strcasecmp(sub, "saw") == 0) { *out_id = BF_SAW; return true; }
-        if (strcasecmp(sub, "pulse") == 0) { *out_id = BF_PULSE; return true; }
-        if (strcasecmp(sub, "noise") == 0) { *out_id = BF_NOISE; return true; }
-        if (strcasecmp(sub, "gate") == 0) { *out_id = BF_GATE; return true; }
-        if (strcasecmp(sub, "sync") == 0) { *out_id = BF_SYNC; return true; }
-        if (strcasecmp(sub, "ring") == 0) { *out_id = BF_RING; return true; }
-        if (strcasecmp(sub, "test") == 0) { *out_id = BF_TEST; return true; }
-        if (strcasecmp(sub, "attack") == 0) { *out_id = BF_ATTACK; return true; }
-        if (strcasecmp(sub, "decay") == 0) { *out_id = BF_DECAY; return true; }
-        if (strcasecmp(sub, "sustain") == 0) { *out_id = BF_SUSTAIN; return true; }
-        if (strcasecmp(sub, "release") == 0) { *out_id = BF_RELEASE; return true; }
-        if (strcasecmp(sub, "pan") == 0) { *out_id = BF_PAN; return true; }
-        if (strcasecmp(sub, "filter") == 0) { *out_id = BF_VOICE_FILT; return true; }
-        return false;
+    if ((name[0] == 'v' || name[0] == 'V') && isdigit((unsigned char)name[1])) {
+        char *dot = NULL;
+        long vnum = strtol(name + 1, &dot, 10);
+        if (dot && *dot == '.' && vnum >= 1 && vnum <= 24) {
+            *out_voice = (int)(vnum - 1);
+            const char *sub = dot + 1;
+            if (strcasecmp(sub, "freq") == 0 || strcasecmp(sub, "note") == 0) { *out_id = BF_FREQ; return true; }
+            if (strcasecmp(sub, "freq_hz") == 0 || strcasecmp(sub, "hz") == 0) { *out_id = BF_FREQ_HZ; return true; }
+            if (strcasecmp(sub, "freq_lo") == 0) { *out_id = BF_FREQ_LO; return true; }
+            if (strcasecmp(sub, "freq_hi") == 0) { *out_id = BF_FREQ_HI; return true; }
+            if (strcasecmp(sub, "pw") == 0) { *out_id = BF_PW; return true; }
+            if (strcasecmp(sub, "pw_lo") == 0) { *out_id = BF_PW_LO; return true; }
+            if (strcasecmp(sub, "pw_hi") == 0) { *out_id = BF_PW_HI; return true; }
+            if (strcasecmp(sub, "ctrl") == 0) { *out_id = BF_CTRL; return true; }
+            if (strcasecmp(sub, "wave") == 0) { *out_id = BF_WAVE; return true; }
+            if (strcasecmp(sub, "tri") == 0) { *out_id = BF_TRI; return true; }
+            if (strcasecmp(sub, "saw") == 0) { *out_id = BF_SAW; return true; }
+            if (strcasecmp(sub, "pulse") == 0) { *out_id = BF_PULSE; return true; }
+            if (strcasecmp(sub, "noise") == 0) { *out_id = BF_NOISE; return true; }
+            if (strcasecmp(sub, "gate") == 0) { *out_id = BF_GATE; return true; }
+            if (strcasecmp(sub, "sync") == 0) { *out_id = BF_SYNC; return true; }
+            if (strcasecmp(sub, "ring") == 0) { *out_id = BF_RING; return true; }
+            if (strcasecmp(sub, "test") == 0) { *out_id = BF_TEST; return true; }
+            if (strcasecmp(sub, "attack") == 0) { *out_id = BF_ATTACK; return true; }
+            if (strcasecmp(sub, "decay") == 0) { *out_id = BF_DECAY; return true; }
+            if (strcasecmp(sub, "sustain") == 0) { *out_id = BF_SUSTAIN; return true; }
+            if (strcasecmp(sub, "release") == 0) { *out_id = BF_RELEASE; return true; }
+            if (strcasecmp(sub, "pan") == 0) { *out_id = BF_PAN; return true; }
+            if (strcasecmp(sub, "filter") == 0) { *out_id = BF_VOICE_FILT; return true; }
+            if (strcasecmp(sub, "algo") == 0) { *out_id = BF_ALGO; return true; }
+            if (strcasecmp(sub, "fb") == 0 || strcasecmp(sub, "feedback") == 0) { *out_id = BF_FEEDBACK; return true; }
+            return false;
+        }
     }
 
     if (strcasecmp(name, "vol") == 0 || strcasecmp(name, "volume") == 0) { *out_id = BF_VOL; return true; }
@@ -160,116 +180,173 @@ static bool lookup_bitfield(const char *name, BitfieldId *out_id, int *out_voice
     return false;
 }
 
-void script_apply_assign(SidChip *sid, const ScriptAssign *a) {
-    int b = a->voice * 7;
+static bool parse_chip_type(const char *s, ChipType *out) {
+    if (strcasecmp(s, "SID") == 0 || strcasecmp(s, "6581") == 0 || strcasecmp(s, "8580") == 0) {
+        *out = CHIP_SID; return true;
+    }
+    if (strcasecmp(s, "YM2612") == 0 || strcasecmp(s, "OPN2") == 0) {
+        *out = CHIP_YM2612; return true;
+    }
+    if (strcasecmp(s, "YM2608") == 0 || strcasecmp(s, "OPNA") == 0) {
+        *out = CHIP_YM2608; return true;
+    }
+    return false;
+}
+
+static bool parse_chip_route(const char *s, ChipRoute *out) {
+    if (strcasecmp(s, "LEFT") == 0 || strcasecmp(s, "L") == 0) { *out = CH_ROUTE_LEFT; return true; }
+    if (strcasecmp(s, "RIGHT") == 0 || strcasecmp(s, "R") == 0) { *out = CH_ROUTE_RIGHT; return true; }
+    if (strcasecmp(s, "MONO") == 0 || strcasecmp(s, "STEREO") == 0 || strcasecmp(s, "C") == 0 || strcasecmp(s, "CENTER") == 0) {
+        *out = CH_ROUTE_MONO; return true;
+    }
+    return false;
+}
+
+void script_apply_assign(SoundRack *rack, const ScriptAssign *a) {
     uint32_t v = a->value;
 
+    /* Global rack-level fields */
     switch (a->field) {
         case BF_VOL:
-            sid_poke(sid, 0x18, (sid->regs[0x18] & 0xF0) | (uint8_t)(v & 0x0F));
-            break;
-        case BF_FILTER_MODE:
-            sid_poke(sid, 0x18, (sid->regs[0x18] & 0x8F) | (uint8_t)((v & 0x07) << 4));
-            break;
-        case BF_FILTER_LP:
-            sid_poke(sid, 0x18, v ? (sid->regs[0x18] | SID_FILT_LP) : (sid->regs[0x18] & ~SID_FILT_LP));
-            break;
-        case BF_FILTER_BP:
-            sid_poke(sid, 0x18, v ? (sid->regs[0x18] | SID_FILT_BP) : (sid->regs[0x18] & ~SID_FILT_BP));
-            break;
-        case BF_FILTER_HP:
-            sid_poke(sid, 0x18, v ? (sid->regs[0x18] | SID_FILT_HP) : (sid->regs[0x18] & ~SID_FILT_HP));
-            break;
-        case BF_V3_OFF:
-            sid_poke(sid, 0x18, v ? (sid->regs[0x18] | SID_FILT_3OFF) : (sid->regs[0x18] & ~SID_FILT_3OFF));
-            break;
-        case BF_FILTER_CUTOFF:
-            if (v > 2047) v = 2047;
-            sid_poke(sid, 0x15, (uint8_t)(v & 0x07));
-            sid_poke(sid, 0x16, (uint8_t)((v >> 3) & 0xFF));
-            break;
-        case BF_FILTER_RES:
-            sid_poke(sid, 0x17, (sid->regs[0x17] & 0x0F) | (uint8_t)((v & 0x0F) << 4));
-            break;
-        case BF_FILTER_ROUTE:
-            sid_poke(sid, 0x17, (sid->regs[0x17] & 0xF0) | (uint8_t)(v & 0x07));
-            break;
+            rack_set_vol(rack, (uint8_t)(v & 0x0F));
+            return;
         case BF_STEREO:
-            sid_set_stereo(sid, v != 0);
-            break;
-
+            rack_set_stereo(rack, v != 0);
+            return;
         case BF_FREQ:
-            sid_poke(sid, (uint16_t)(b + 0), (uint8_t)(v & 0xFF));
-            sid_poke(sid, (uint16_t)(b + 1), (uint8_t)((v >> 8) & 0xFF));
-            break;
-        case BF_FREQ_LO:
-            sid_poke(sid, (uint16_t)(b + 0), (uint8_t)(v & 0xFF));
-            break;
-        case BF_FREQ_HI:
-            sid_poke(sid, (uint16_t)(b + 1), (uint8_t)(v & 0xFF));
-            break;
-        case BF_PW:
-            sid_poke(sid, (uint16_t)(b + 2), (uint8_t)(v & 0xFF));
-            sid_poke(sid, (uint16_t)(b + 3), (uint8_t)((v >> 8) & 0x0F));
-            break;
-        case BF_PW_LO:
-            sid_poke(sid, (uint16_t)(b + 2), (uint8_t)(v & 0xFF));
-            break;
-        case BF_PW_HI:
-            sid_poke(sid, (uint16_t)(b + 3), (uint8_t)(v & 0x0F));
-            break;
-        case BF_CTRL:
-            sid_poke(sid, (uint16_t)(b + 4), (uint8_t)(v & 0xFF));
-            break;
-        case BF_WAVE:
-            sid_poke(sid, (uint16_t)(b + 4), (sid->regs[b + 4] & 0x0F) | (uint8_t)((v & 0x0F) << 4));
-            break;
-        case BF_TRI:
-            sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_TRI) : (sid->regs[b + 4] & ~SID_CTRL_TRI));
-            break;
-        case BF_SAW:
-            sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_SAW) : (sid->regs[b + 4] & ~SID_CTRL_SAW));
-            break;
-        case BF_PULSE:
-            sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_PULSE) : (sid->regs[b + 4] & ~SID_CTRL_PULSE));
-            break;
-        case BF_NOISE:
-            sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_NOISE) : (sid->regs[b + 4] & ~SID_CTRL_NOISE));
-            break;
+            if (a->is_hz) {
+                rack_set_voice_freq_hz(rack, a->voice, a->fvalue);
+            } else {
+                int c, lv;
+                if (rack_map_voice(rack, a->voice, &c, &lv)) {
+                    if (rack->chips[c].type == CHIP_SID) {
+                        int b = lv * 7;
+                        sid_poke(&rack->chips[c].sid, (uint16_t)(b + 0), (uint8_t)(v & 0xFF));
+                        sid_poke(&rack->chips[c].sid, (uint16_t)(b + 1), (uint8_t)((v >> 8) & 0xFF));
+                    } else {
+                        double hz = ((double)v * SID_CLOCK_PAL) / 16777216.0;
+                        ym_set_voice_freq_hz(&rack->chips[c].ym, lv, hz);
+                    }
+                }
+            }
+            return;
+        case BF_FREQ_HZ:
+            rack_set_voice_freq_hz(rack, a->voice, a->fvalue);
+            return;
         case BF_GATE:
-            sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_GATE) : (sid->regs[b + 4] & ~SID_CTRL_GATE));
-            break;
-        case BF_SYNC:
-            sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_SYNC) : (sid->regs[b + 4] & ~SID_CTRL_SYNC));
-            break;
-        case BF_RING:
-            sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_RING) : (sid->regs[b + 4] & ~SID_CTRL_RING));
-            break;
-        case BF_TEST:
-            sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_TEST) : (sid->regs[b + 4] & ~SID_CTRL_TEST));
-            break;
-        case BF_ATTACK:
-            sid_poke(sid, (uint16_t)(b + 5), (sid->regs[b + 5] & 0x0F) | (uint8_t)((v & 0x0F) << 4));
-            break;
-        case BF_DECAY:
-            sid_poke(sid, (uint16_t)(b + 5), (sid->regs[b + 5] & 0xF0) | (uint8_t)(v & 0x0F));
-            break;
-        case BF_SUSTAIN:
-            sid_poke(sid, (uint16_t)(b + 6), (sid->regs[b + 6] & 0x0F) | (uint8_t)((v & 0x0F) << 4));
-            break;
-        case BF_RELEASE:
-            sid_poke(sid, (uint16_t)(b + 6), (sid->regs[b + 6] & 0xF0) | (uint8_t)(v & 0x0F));
-            break;
+            rack_set_voice_gate(rack, a->voice, v != 0);
+            return;
+        case BF_WAVE:
+            rack_set_voice_wave(rack, a->voice, (uint8_t)((v & 0x0F) << 4));
+            return;
         case BF_PAN:
-            sid_set_pan(sid, a->voice, (uint8_t)(v & 0xFF));
-            break;
-        case BF_VOICE_FILT: {
-            uint8_t bit = (uint8_t)(1 << a->voice);
-            sid_poke(sid, 0x17, v ? (sid->regs[0x17] | bit) : (sid->regs[0x17] & ~bit));
-            break;
-        }
+            rack_set_voice_pan(rack, a->voice, (uint8_t)(v & 0xFF));
+            return;
         default:
             break;
+    }
+
+    /* Global filter fields apply to all SID chips in the rack */
+    if (a->field >= BF_FILTER_MODE && a->field <= BF_FILTER_ROUTE) {
+        for (int c = 0; c < rack->num_chips; c++) {
+            if (rack->chips[c].type != CHIP_SID) continue;
+            SidChip *sid = &rack->chips[c].sid;
+            switch (a->field) {
+                case BF_FILTER_MODE:
+                    sid_poke(sid, 0x18, (sid->regs[0x18] & 0x8F) | (uint8_t)((v & 0x07) << 4));
+                    break;
+                case BF_FILTER_LP:
+                    sid_poke(sid, 0x18, v ? (sid->regs[0x18] | SID_FILT_LP) : (sid->regs[0x18] & ~SID_FILT_LP));
+                    break;
+                case BF_FILTER_BP:
+                    sid_poke(sid, 0x18, v ? (sid->regs[0x18] | SID_FILT_BP) : (sid->regs[0x18] & ~SID_FILT_BP));
+                    break;
+                case BF_FILTER_HP:
+                    sid_poke(sid, 0x18, v ? (sid->regs[0x18] | SID_FILT_HP) : (sid->regs[0x18] & ~SID_FILT_HP));
+                    break;
+                case BF_V3_OFF:
+                    sid_poke(sid, 0x18, v ? (sid->regs[0x18] | SID_FILT_3OFF) : (sid->regs[0x18] & ~SID_FILT_3OFF));
+                    break;
+                case BF_FILTER_CUTOFF: {
+                    uint32_t fc = (v > 2047) ? 2047 : v;
+                    sid_poke(sid, 0x15, (uint8_t)(fc & 0x07));
+                    sid_poke(sid, 0x16, (uint8_t)((fc >> 3) & 0xFF));
+                    break;
+                }
+                case BF_FILTER_RES:
+                    sid_poke(sid, 0x17, (sid->regs[0x17] & 0x0F) | (uint8_t)((v & 0x0F) << 4));
+                    break;
+                case BF_FILTER_ROUTE:
+                    sid_poke(sid, 0x17, (sid->regs[0x17] & 0xF0) | (uint8_t)(v & 0x07));
+                    break;
+                default:
+                    break;
+            }
+        }
+        return;
+    }
+
+    /* Per-voice mapped to target chip */
+    int c, lv;
+    if (!rack_map_voice(rack, a->voice, &c, &lv)) return;
+
+    if (rack->chips[c].type == CHIP_SID) {
+        SidChip *sid = &rack->chips[c].sid;
+        int b = lv * 7;
+        switch (a->field) {
+            case BF_FREQ_LO: sid_poke(sid, (uint16_t)(b + 0), (uint8_t)(v & 0xFF)); break;
+            case BF_FREQ_HI: sid_poke(sid, (uint16_t)(b + 1), (uint8_t)(v & 0xFF)); break;
+            case BF_PW:
+                sid_poke(sid, (uint16_t)(b + 2), (uint8_t)(v & 0xFF));
+                sid_poke(sid, (uint16_t)(b + 3), (uint8_t)((v >> 8) & 0x0F));
+                break;
+            case BF_PW_LO: sid_poke(sid, (uint16_t)(b + 2), (uint8_t)(v & 0xFF)); break;
+            case BF_PW_HI: sid_poke(sid, (uint16_t)(b + 3), (uint8_t)(v & 0x0F)); break;
+            case BF_CTRL:  sid_poke(sid, (uint16_t)(b + 4), (uint8_t)(v & 0xFF)); break;
+            case BF_TRI:   sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_TRI) : (sid->regs[b + 4] & ~SID_CTRL_TRI)); break;
+            case BF_SAW:   sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_SAW) : (sid->regs[b + 4] & ~SID_CTRL_SAW)); break;
+            case BF_PULSE: sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_PULSE) : (sid->regs[b + 4] & ~SID_CTRL_PULSE)); break;
+            case BF_NOISE: sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_NOISE) : (sid->regs[b + 4] & ~SID_CTRL_NOISE)); break;
+            case BF_SYNC:  sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_SYNC) : (sid->regs[b + 4] & ~SID_CTRL_SYNC)); break;
+            case BF_RING:  sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_RING) : (sid->regs[b + 4] & ~SID_CTRL_RING)); break;
+            case BF_TEST:  sid_poke(sid, (uint16_t)(b + 4), v ? (sid->regs[b + 4] | SID_CTRL_TEST) : (sid->regs[b + 4] & ~SID_CTRL_TEST)); break;
+            case BF_ATTACK:  sid_poke(sid, (uint16_t)(b + 5), (sid->regs[b + 5] & 0x0F) | (uint8_t)((v & 0x0F) << 4)); break;
+            case BF_DECAY:   sid_poke(sid, (uint16_t)(b + 5), (sid->regs[b + 5] & 0xF0) | (uint8_t)(v & 0x0F)); break;
+            case BF_SUSTAIN: sid_poke(sid, (uint16_t)(b + 6), (sid->regs[b + 6] & 0x0F) | (uint8_t)((v & 0x0F) << 4)); break;
+            case BF_RELEASE: sid_poke(sid, (uint16_t)(b + 6), (sid->regs[b + 6] & 0xF0) | (uint8_t)(v & 0x0F)); break;
+            case BF_VOICE_FILT: {
+                uint8_t bit = (uint8_t)(1 << lv);
+                sid_poke(sid, 0x17, v ? (sid->regs[0x17] | bit) : (sid->regs[0x17] & ~bit));
+                break;
+            }
+            default: break;
+        }
+    } else {
+        YmChip *ym = &rack->chips[c].ym;
+        switch (a->field) {
+            case BF_TRI:   if (v) ym_set_voice_wave(ym, lv, SID_CTRL_TRI); break;
+            case BF_SAW:   if (v) ym_set_voice_wave(ym, lv, SID_CTRL_SAW); break;
+            case BF_PULSE: if (v) ym_set_voice_wave(ym, lv, SID_CTRL_PULSE); break;
+            case BF_NOISE: if (v) ym_set_voice_wave(ym, lv, SID_CTRL_NOISE); break;
+            case BF_ATTACK:
+            case BF_DECAY:
+            case BF_SUSTAIN:
+            case BF_RELEASE: {
+                uint8_t cur_a = (lv < 6) ? (uint8_t)((31 - ym->fm[lv].ops[0].ar) >> 1) : ym->ssg[lv - 6].ar;
+                uint8_t cur_d = (lv < 6) ? (uint8_t)((31 - ym->fm[lv].ops[0].dr) >> 1) : ym->ssg[lv - 6].dr;
+                uint8_t cur_s = (lv < 6) ? (uint8_t)(15 - ym->fm[lv].ops[0].sl) : ym->ssg[lv - 6].sl;
+                uint8_t cur_r = (lv < 6) ? (uint8_t)(15 - ym->fm[lv].ops[0].rr) : ym->ssg[lv - 6].rr;
+                if (a->field == BF_ATTACK) cur_a = (uint8_t)(v & 0xF);
+                if (a->field == BF_DECAY) cur_d = (uint8_t)(v & 0xF);
+                if (a->field == BF_SUSTAIN) cur_s = (uint8_t)(v & 0xF);
+                if (a->field == BF_RELEASE) cur_r = (uint8_t)(v & 0xF);
+                ym_set_voice_adsr(ym, lv, cur_a, cur_d, cur_s, cur_r);
+                break;
+            }
+            case BF_ALGO:     ym_set_algo(ym, lv, (uint8_t)v); break;
+            case BF_FEEDBACK: ym_set_feedback(ym, lv, (uint8_t)v); break;
+            default: break;
+        }
     }
 }
 
@@ -296,7 +373,111 @@ static const char *skip_ws_and_comments(const char *p) {
     return p;
 }
 
-static bool parse_assignment(const char **pp, SidScript *sc, SidChip *sid, ScriptBlock *blk, char *err_buf, int err_len) {
+static bool try_parse_chip_config(const char **pp, SoundRack *rack, char *err_buf, int err_len) {
+    const char *p = *pp;
+    char lhs[64];
+    int li = 0;
+    while (*p && !isspace((unsigned char)*p) && *p != '=' && *p != ';' && *p != '}' && li < 63) {
+        lhs[li++] = *p++;
+    }
+    lhs[li] = '\0';
+
+    bool is_chip_single = (strcasecmp(lhs, "chip") == 0);
+    bool is_chips_multi = (strcasecmp(lhs, "chips") == 0);
+    bool is_chip_slot = (strncasecmp(lhs, "chip[", 5) == 0);
+
+    if (!is_chip_single && !is_chips_multi && !is_chip_slot) {
+        return false;
+    }
+
+    p = skip_ws_and_comments(p);
+    if (*p != '=') {
+        snprintf(err_buf, err_len, "Expected '=' after '%s'", lhs);
+        *pp = NULL;
+        return true;
+    }
+    p = skip_ws_and_comments(p + 1);
+
+    char rhs[128];
+    int ri = 0;
+    while (*p && *p != ';' && *p != '\n' && *p != '}' && ri < 127) {
+        if (p[0] == '/' && (p[1] == '/' || p[1] == '*')) break;
+        rhs[ri++] = *p++;
+    }
+    rhs[ri] = '\0';
+    if (*p == ';') p++;
+
+    /* Trim rhs */
+    char *rp = rhs;
+    while (*rp && isspace((unsigned char)*rp)) rp++;
+    size_t rlen = strlen(rp);
+    while (rlen > 0 && isspace((unsigned char)rp[rlen - 1])) rp[--rlen] = '\0';
+
+    if (is_chip_slot) {
+        long slot_idx = strtol(lhs + 5, NULL, 10);
+        if (slot_idx < 0 || slot_idx >= RACK_MAX_CHIPS) {
+            snprintf(err_buf, err_len, "Chip slot out of range (0..%d)", RACK_MAX_CHIPS - 1);
+            *pp = NULL;
+            return true;
+        }
+        char *comma = strchr(rp, ',');
+        ChipRoute route = CH_ROUTE_MONO;
+        if (comma) {
+            *comma = '\0';
+            char *rt = comma + 1;
+            while (*rt && isspace((unsigned char)*rt)) rt++;
+            if (!parse_chip_route(rt, &route)) {
+                snprintf(err_buf, err_len, "Unknown chip route '%s' (use LEFT, RIGHT, or MONO)", rt);
+                *pp = NULL;
+                return true;
+            }
+        }
+        rlen = strlen(rp);
+        while (rlen > 0 && isspace((unsigned char)rp[rlen - 1])) rp[--rlen] = '\0';
+        ChipType ct;
+        if (!parse_chip_type(rp, &ct)) {
+            snprintf(err_buf, err_len, "Unknown chip type '%s' (use SID, YM2612, or YM2608)", rp);
+            *pp = NULL;
+            return true;
+        }
+        if (rack) rack_set_slot(rack, (int)slot_idx, ct, route);
+    } else {
+        /* chip = TYPE or chips = N * TYPE */
+        char *star = strchr(rp, '*');
+        int count = 1;
+        char *type_str = rp;
+        if (star) {
+            *star = '\0';
+            count = (int)strtol(rp, NULL, 10);
+            type_str = star + 1;
+            while (*type_str && isspace((unsigned char)*type_str)) type_str++;
+        }
+        ChipType ct;
+        if (!parse_chip_type(type_str, &ct)) {
+            snprintf(err_buf, err_len, "Unknown chip type '%s' (use SID, YM2612, or YM2608)", type_str);
+            *pp = NULL;
+            return true;
+        }
+        if (rack) {
+            if (count > 1) rack_set_multi(rack, count, ct);
+            else rack_set_single(rack, ct, CH_ROUTE_MONO);
+        }
+    }
+
+    *pp = p;
+    return true;
+}
+
+static bool parse_assignment(const char **pp, SidScript *sc, SoundRack *rack, ScriptBlock *blk, char *err_buf, int err_len) {
+    if (!blk) {
+        const char *probe = *pp;
+        if (try_parse_chip_config(&probe, rack, err_buf, err_len)) {
+            if (!probe) return false;
+            *pp = probe;
+            return true;
+        }
+    }
+
     const char *p = *pp;
     char lhs[64];
     int li = 0;
@@ -309,7 +490,7 @@ static bool parse_assignment(const char **pp, SidScript *sc, SidChip *sid, Scrip
         snprintf(err_buf, err_len, "Expected '=' after '%s'", lhs);
         return false;
     }
-    p++; /* skip '=' */
+    p++;
     p = skip_ws_and_comments(p);
 
     char rhs[128];
@@ -329,7 +510,9 @@ static bool parse_assignment(const char **pp, SidScript *sc, SidChip *sid, Scrip
     }
 
     uint32_t val = 0;
-    if (!parse_value_expr(rhs, fid, &val)) {
+    double fval = 0.0;
+    bool is_hz = false;
+    if (!parse_value_expr(rhs, fid, &val, &fval, &is_hz)) {
         snprintf(err_buf, err_len, "Invalid value '%s' for '%s'", rhs, lhs);
         return false;
     }
@@ -341,15 +524,15 @@ static bool parse_assignment(const char **pp, SidScript *sc, SidChip *sid, Scrip
     } else if (fid == BF_LOOP_MILLI) {
         sc->loop_milli = (double)val;
     } else {
-        ScriptAssign a = { fid, voice, val };
+        ScriptAssign a = { fid, voice, val, fval, is_hz };
         if (blk) {
             if (blk->num_assigns >= SCRIPT_MAX_ASSIGNS_PER_BLOCK) {
                 snprintf(err_buf, err_len, "Too many assignments in block");
                 return false;
             }
             blk->assigns[blk->num_assigns++] = a;
-        } else if (sid) {
-            script_apply_assign(sid, &a);
+        } else if (rack) {
+            script_apply_assign(rack, &a);
         }
     }
 
@@ -422,7 +605,7 @@ static bool parse_time_expr(const char **pp, double *out_beats, double *out_mill
     return true;
 }
 
-bool script_parse_text(SidScript *sc, SidChip *sid, const char *text, char *err_buf, int err_len) {
+bool script_parse_text(SidScript *sc, SoundRack *rack, const char *text, char *err_buf, int err_len) {
     const char *p = text;
     while (*(p = skip_ws_and_comments(p))) {
         bool is_every = false;
@@ -452,7 +635,7 @@ bool script_parse_text(SidScript *sc, SidChip *sid, const char *text, char *err_
             if (*p == '{') {
                 p++;
                 while (*(p = skip_ws_and_comments(p)) && *p != '}') {
-                    if (!parse_assignment(&p, sc, sid, blk, err_buf, err_len)) return false;
+                    if (!parse_assignment(&p, sc, rack, blk, err_buf, err_len)) return false;
                 }
                 if (*p != '}') {
                     snprintf(err_buf, err_len, "Missing '}'");
@@ -461,25 +644,23 @@ bool script_parse_text(SidScript *sc, SidChip *sid, const char *text, char *err_
                 p++;
             } else if (*p == ':') {
                 p++;
-                /* Parse single-line assignments after ':' until newline */
                 while (*p && *p != '\n') {
                     while (*p && (*p == ' ' || *p == '\t')) p++;
                     if (!*p || *p == '\n' || (p[0] == '/' && p[1] == '/')) break;
-                    if (!parse_assignment(&p, sc, sid, blk, err_buf, err_len)) return false;
+                    if (!parse_assignment(&p, sc, rack, blk, err_buf, err_len)) return false;
                 }
             } else {
                 snprintf(err_buf, err_len, "Expected '{' or ':' after condition");
                 return false;
             }
         } else {
-            /* Top-level immediate assignment */
-            if (!parse_assignment(&p, sc, sid, NULL, err_buf, err_len)) return false;
+            if (!parse_assignment(&p, sc, rack, NULL, err_buf, err_len)) return false;
         }
     }
     return true;
 }
 
-bool script_load_file(SidScript *sc, SidChip *sid, const char *path, char *err_buf, int err_len) {
+bool script_load_file(SidScript *sc, SoundRack *rack, const char *path, char *err_buf, int err_len) {
     FILE *f = fopen(path, "rb");
     if (!f) {
         snprintf(err_buf, err_len, "Cannot open '%s'", path);
@@ -505,7 +686,7 @@ bool script_load_file(SidScript *sc, SidChip *sid, const char *path, char *err_b
 
     script_init(sc);
     snprintf(sc->filename, sizeof(sc->filename), "%s", path);
-    bool ok = script_parse_text(sc, sid, buf, err_buf, err_len);
+    bool ok = script_parse_text(sc, rack, buf, err_buf, err_len);
     free(buf);
 
     if (ok) {
@@ -516,7 +697,7 @@ bool script_load_file(SidScript *sc, SidChip *sid, const char *path, char *err_b
     return ok;
 }
 
-void script_tick(SidScript *sc, SidChip *sid, double dt) {
+void script_tick(SidScript *sc, SoundRack *rack, double dt) {
     if (!sc->running || sc->num_blocks == 0) return;
 
     sc->elapsed_sec += dt;
@@ -553,26 +734,22 @@ void script_tick(SidScript *sc, SidChip *sid, double dt) {
 
         if (fire) {
             for (int a = 0; a < blk->num_assigns; a++) {
-                script_apply_assign(sid, &blk->assigns[a]);
+                script_apply_assign(rack, &blk->assigns[a]);
             }
         }
     }
 }
 
 void script_print_fields(void) {
-    printf("\n--- SID-C BITFIELDS & SYMBOLIC VALUES ---\n");
-    printf("Global:  vol (ZERO_VOLUME, HALF_VOLUME, MAX_VOLUME), stereo (STEREO_ON, MONO)\n");
-    printf("         bpm, loop_beats, loop_milli\n");
-    printf("Filter:  filter.mode (FILTER_OFF, LP, BP, HP), filter.lp/bp/hp (ON/OFF)\n");
-    printf("         filter.cutoff (CUTOFF_MIN..CUTOFF_MAX), filter.res (RES_NONE..RES_MAX)\n");
-    printf("         filter.route (ROUTE_NONE, ROUTE_V1, ROUTE_V2, ROUTE_V3, ROUTE_ALL)\n");
-    printf("Voice N: v1..v3 + .freq/.note (C4, A#3), .pw (PW_THIN..PW_WIDE)\n");
-    printf("         .wave (WAVE_OFF, TRI, SAW, PULSE, NOISE), .tri/.saw/.pulse/.noise (ON/OFF)\n");
-    printf("         .gate, .sync, .ring, .test (ON/OFF), .filter (ON/OFF)\n");
-    printf("         .attack (ATK_INSTANT..ATK_MAX), .decay (DEC_FAST..DEC_SLOW)\n");
-    printf("         .sustain (SUS_ZERO..SUS_MAX), .release (REL_FAST..REL_SLOW)\n");
-    printf("         .pan (PAN_LEFT, PAN_CENTER, PAN_RIGHT)\n");
-    printf("Timing:  beat(N) { ... } | every beat(N) { ... } | milli(MS) { ... } | every milli(MS) { ... }\n");
-    printf("-----------------------------------------\n");
+    printf("\n--- SID-C RACK & BITFIELDS ---\n");
+    printf("Rack:    chip = SID|YM2612|YM2608;  chips = 2 * SID;\n");
+    printf("         chip[0] = SID, LEFT;       chip[1] = SID, RIGHT;\n");
+    printf("Global:  vol (ZERO_VOLUME..MAX_VOLUME), stereo (STEREO_ON, MONO), bpm, loop_beats, loop_milli\n");
+    printf("Filter:  filter.mode (LP, BP, HP), filter.cutoff, filter.res, filter.route (SID)\n");
+    printf("Voice N: v1..v24 + .freq/.note (C4, A#3), .freq_hz (440Hz), .wave (TRI, SAW, PULSE, NOISE)\n");
+    printf("         .gate, .attack, .decay, .sustain, .release, .pan (PAN_LEFT, PAN_CENTER, PAN_RIGHT)\n");
+    printf("         .algo (0..7), .fb (0..7) [YM2612/YM2608 FM]\n");
+    printf("Timing:  beat(N) +/- milli(MS) { ... }  |  every beat(N) +/- milli(MS) { ... }\n");
+    printf("------------------------------\n");
     fflush(stdout);
 }
