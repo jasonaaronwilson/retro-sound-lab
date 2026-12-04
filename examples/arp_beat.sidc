@@ -1,0 +1,71 @@
+// Stereo SID+ Script Example (Verilog/C-style timed bitfield assignments)
+
+bpm = 125;
+loop_beats = 4;
+
+vol = MAX_VOLUME;
+stereo = STEREO_ON;
+
+// Voice 1: Pulse Lead (Left)
+v1.wave = PULSE;
+v1.pw = PW_NARROW;
+v1.attack = ATK_INSTANT;
+v1.decay = DEC_MED;
+v1.sustain = SUS_HALF;
+v1.release = REL_FAST;
+v1.pan = PAN_LEFT;
+
+// Voice 2: Filtered Saw Bass (Center)
+v2.wave = SAW;
+v2.attack = ATK_INSTANT;
+v2.decay = DEC_FAST;
+v2.sustain = SUS_HALF;
+v2.release = REL_FAST;
+v2.pan = PAN_CENTER;
+
+filter.mode = LP;
+filter.cutoff = 700;
+filter.res = 6;
+filter.route = ROUTE_V2;
+
+// Voice 3: Noise Hi-Hat (Right)
+v3.wave = NOISE;
+v3.freq = C6;
+v3.attack = ATK_INSTANT;
+v3.decay = DEC_FAST;
+v3.sustain = SUS_ZERO;
+v3.release = REL_FAST;
+v3.pan = PAN_RIGHT;
+
+beat(0) {
+    v1.freq = A4;
+    v1.gate = ON;
+    v2.freq = A2;
+    v2.gate = ON;
+}
+
+beat(1) {
+    v1.freq = C5;
+    v3.gate = ON;
+}
+
+beat(1.5) {
+    v3.gate = OFF;
+}
+
+beat(2) {
+    v1.freq = E5;
+    v2.freq = A3;
+    v2.gate = ON;
+}
+
+beat(3) {
+    v1.freq = G5;
+    v3.gate = ON;
+}
+
+beat(3.5) {
+    v1.gate = OFF;
+    v2.gate = OFF;
+    v3.gate = OFF;
+}

@@ -9,6 +9,7 @@
 
 typedef struct {
     SidChip   *sid;
+    SidScript *script;
     SDL_mutex *lock;
 } AudioCtx;
 
@@ -18,14 +19,12 @@ static void audio_callback(void *userdata, Uint8 *stream, int len) {
     float *out = (float *)stream;
 
     SDL_LockMutex(actx->lock);
+    script_tick(actx->script, actx->sid, (double)num_frames / actx->sid->sample_rate);
     sid_render_stereo(actx->sid, out, num_frames);
     SDL_UnlockMutex(actx->lock);
 }
 
 int main(int argc, char *argv[]) {
-    (void)argc;
-    (void)argv;
-
     fprintf(stderr, "retro-sound-lab version %d\n", RETRO_SOUND_LAB_VERSION);
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
@@ -36,6 +35,16 @@ int main(int argc, char *argv[]) {
     SidChip sid;
     sid_init(&sid, 44100.0);
 
+    SidScript script;
+    script_init(&script);
+
+    if (argc >= 2) {
+        char err[160] = {0};
+        if (!script_load_file(&script, &sid, argv[1], err, sizeof(err))) {
+            fprintf(stderr, "Failed to load script '%s': %s\n", argv[1], err);
+        }
+    }
+
     SDL_mutex *lock = SDL_CreateMutex();
     if (!lock) {
         fprintf(stderr, "SDL_CreateMutex failed: %s\n", SDL_GetError());
@@ -43,7 +52,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    AudioCtx actx = { &sid, lock };
+    AudioCtx actx = { &sid, &script, lock };
     SDL_AudioSpec want, have;
     SDL_zero(want);
     want.freq = 44100;
@@ -76,7 +85,7 @@ int main(int argc, char *argv[]) {
     }
 
     bool quit_flag = false;
-    CliContext cli = { &sid, lock, &quit_flag };
+    CliContext cli = { &sid, &script, lock, &quit_flag };
 
     SDL_Thread *cli_thread = SDL_CreateThread(cli_thread_func, "cli", &cli);
     if (cli_thread) {

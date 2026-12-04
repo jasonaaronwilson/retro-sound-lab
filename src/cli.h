@@ -2,11 +2,13 @@
 #define CLI_H
 
 #include "sid.h"
+#include "script.h"
 #include <SDL2/SDL.h>
 #include <stdbool.h>
 
 typedef struct {
     SidChip   *sid;
+    SidScript *script;
     SDL_mutex *lock;
     bool      *quit_flag;
 } CliContext;

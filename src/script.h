@@ -1,0 +1,110 @@
+#ifndef SCRIPT_H
+#define SCRIPT_H
+
+#include "sid.h"
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef enum {
+    TRIG_IMMEDIATE = 0,
+    TRIG_BEAT_AT,
+    TRIG_BEAT_EVERY,
+    TRIG_MILLI_AT,
+    TRIG_MILLI_EVERY
+} ScriptTrigType;
+
+typedef enum {
+    BF_NONE = 0,
+    /* Global / Filter / Stereo */
+    BF_VOL,
+    BF_FILTER_MODE,
+    BF_FILTER_LP,
+    BF_FILTER_BP,
+    BF_FILTER_HP,
+    BF_V3_OFF,
+    BF_FILTER_CUTOFF,
+    BF_FILTER_RES,
+    BF_FILTER_ROUTE,
+    BF_STEREO,
+    /* Per-voice (v = 0..2) */
+    BF_FREQ,
+    BF_FREQ_LO,
+    BF_FREQ_HI,
+    BF_PW,
+    BF_PW_LO,
+    BF_PW_HI,
+    BF_CTRL,
+    BF_WAVE,
+    BF_TRI,
+    BF_SAW,
+    BF_PULSE,
+    BF_NOISE,
+    BF_GATE,
+    BF_SYNC,
+    BF_RING,
+    BF_TEST,
+    BF_ATTACK,
+    BF_DECAY,
+    BF_SUSTAIN,
+    BF_RELEASE,
+    BF_PAN,
+    BF_VOICE_FILT,
+    /* Script meta */
+    BF_BPM,
+    BF_LOOP_BEATS,
+    BF_LOOP_MILLI
+} BitfieldId;
+
+typedef struct {
+    BitfieldId field;
+    int        voice;   /* 0..2 for per-voice fields */
+    uint32_t   value;
+} ScriptAssign;
+
+#define SCRIPT_MAX_ASSIGNS_PER_BLOCK 32
+#define SCRIPT_MAX_BLOCKS            128
+
+typedef struct {
+    ScriptTrigType trig_type;
+    double         trig_param;      /* beat number or milliseconds */
+    double         next_fire;       /* runtime state for EVERY triggers */
+    bool           fired;           /* runtime state for AT triggers */
+    int            num_assigns;
+    ScriptAssign   assigns[SCRIPT_MAX_ASSIGNS_PER_BLOCK];
+} ScriptBlock;
+
+typedef struct {
+    bool        loaded;
+    bool        running;
+    double      bpm;
+    double      loop_beats;         /* >0 to loop beat timeline */
+    double      loop_milli;         /* >0 to loop milli timeline */
+    double      elapsed_sec;
+    int         num_blocks;
+    ScriptBlock blocks[SCRIPT_MAX_BLOCKS];
+    char        filename[128];
+} SidScript;
+
+void script_init(SidScript *sc);
+void script_reset_playback(SidScript *sc);
+
+/*
+ * Parse a script from text (file contents or inline snippet).
+ * Immediate statements are executed right away if sid != NULL.
+ * Returns true on success; on error, writes message to err_buf.
+ */
+bool script_parse_text(SidScript *sc, SidChip *sid, const char *text, char *err_buf, int err_len);
+
+/* Load and parse a .sidc file */
+bool script_load_file(SidScript *sc, SidChip *sid, const char *path, char *err_buf, int err_len);
+
+/* Advance script clock by dt seconds and apply any triggered blocks */
+void script_tick(SidScript *sc, SidChip *sid, double dt);
+
+/* Apply a single bitfield assignment to SidChip */
+void script_apply_assign(SidChip *sid, const ScriptAssign *a);
+
+/* Print available bitfields & symbolic constants to stdout */
+void script_print_fields(void);
+
+#endif /* SCRIPT_H */

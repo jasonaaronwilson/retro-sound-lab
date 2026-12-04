@@ -54,14 +54,16 @@ void cli_print_help(void) {
     printf("  pan <v:1-3> <0-255|L|C|R>  Set voice stereo pan ($D41D-$D41F)\n");
     printf("  preset <list|0..6|name>    Load a sound preset\n");
     printf("  demo <play|stop>           Play/stop built-in chiptune demo\n");
+    printf("  load <file.sidc>           Load & run a Verilog/C-style SID script\n");
+    printf("  run / stop                 Start or stop loaded SID script\n");
+    printf("  fields                     List all bitfield names & symbolic values\n");
     printf("  reset                      Reset chip\n");
     printf("  help                       Show this help\n");
     printf("  quit / exit                Exit program\n");
     printf("Examples:\n");
     printf("  poke $D418 $0F             (Max volume)\n");
-    printf("  poke $D401 $1C             (Voice 1 freq hi)\n");
-    printf("  poke $D404 $21             (Voice 1 Sawtooth + Gate ON)\n");
-    printf("  poke 54276, 33             (Classic C64 BASIC POKE!)\n\n");
+    printf("  vol = MAX_VOLUME; v1.wave = SAW; v1.freq = A4; v1.gate = ON;\n");
+    printf("  beat(4): v1.gate = OFF;\n\n");
     fflush(stdout);
 }
 
@@ -130,6 +132,27 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
     if (strcmp(cmd, "help") == 0 || strcmp(cmd, "?") == 0) {
         cli_print_help();
         if (out_buf) snprintf(out_buf, out_len, "Help printed to terminal.");
+        return true;
+    }
+
+    /* Direct SID-C bitfield assignment or timed block (e.g. "vol = MAX_VOLUME;" or "beat(4): v1.gate = OFF;") */
+    if (strchr(line, '=') != NULL ||
+        strncasecmp(cmd, "beat", 4) == 0 ||
+        strncasecmp(cmd, "milli", 5) == 0 ||
+        strcmp(cmd, "every") == 0) {
+        char err[160] = {0};
+        SDL_LockMutex(ctx->lock);
+        bool ok = script_parse_text(ctx->script, ctx->sid, line, err, sizeof(err));
+        if (ok && ctx->script->num_blocks > 0 && !ctx->script->running) {
+            ctx->script->loaded = true;
+            ctx->script->running = true;
+        }
+        SDL_UnlockMutex(ctx->lock);
+        if (ok) {
+            if (out_buf) snprintf(out_buf, out_len, "OK: %s", line);
+        } else {
+            if (out_buf) snprintf(out_buf, out_len, "Syntax error: %s", err);
+        }
         return true;
     }
 
@@ -422,8 +445,59 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         return true;
     }
 
+    if (strcmp(cmd, "load") == 0) {
+        if (argc < 2) {
+            if (out_buf) snprintf(out_buf, out_len, "Usage: load <file.sidc>");
+            return true;
+        }
+        char err[160] = {0};
+        SDL_LockMutex(ctx->lock);
+        sid_demo_stop(ctx->sid);
+        bool ok = script_load_file(ctx->script, ctx->sid, argv[1], err, sizeof(err));
+        int nblk = ctx->script->num_blocks;
+        double bpm = ctx->script->bpm;
+        SDL_UnlockMutex(ctx->lock);
+        if (ok) {
+            if (out_buf) snprintf(out_buf, out_len, "Loaded '%s' (%d timed blocks, %.0f BPM)", argv[1], nblk, bpm);
+        } else {
+            if (out_buf) snprintf(out_buf, out_len, "Script error: %s", err);
+        }
+        return true;
+    }
+
+    if (strcmp(cmd, "run") == 0) {
+        SDL_LockMutex(ctx->lock);
+        if (!ctx->script->loaded) {
+            SDL_UnlockMutex(ctx->lock);
+            if (out_buf) snprintf(out_buf, out_len, "No script loaded. Use 'load <file.sidc>'.");
+            return true;
+        }
+        sid_demo_stop(ctx->sid);
+        script_reset_playback(ctx->script);
+        ctx->script->running = true;
+        SDL_UnlockMutex(ctx->lock);
+        if (out_buf) snprintf(out_buf, out_len, "Script running.");
+        return true;
+    }
+
+    if (strcmp(cmd, "stop") == 0) {
+        SDL_LockMutex(ctx->lock);
+        sid_demo_stop(ctx->sid);
+        ctx->script->running = false;
+        SDL_UnlockMutex(ctx->lock);
+        if (out_buf) snprintf(out_buf, out_len, "Stopped script & demo.");
+        return true;
+    }
+
+    if (strcmp(cmd, "fields") == 0) {
+        script_print_fields();
+        if (out_buf) snprintf(out_buf, out_len, "Bitfields & symbolic values printed to terminal.");
+        return true;
+    }
+
     if (strcmp(cmd, "reset") == 0) {
         SDL_LockMutex(ctx->lock);
+        ctx->script->running = false;
         sid_reset(ctx->sid);
         SDL_UnlockMutex(ctx->lock);
         if (out_buf) snprintf(out_buf, out_len, "SID+ chip reset.");
