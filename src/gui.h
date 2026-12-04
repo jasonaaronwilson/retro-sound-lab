@@ -20,6 +20,11 @@ typedef struct {
     int  active_piano_midi; /* -1 if none */
     int  mouse_piano_midi;  /* -1 if none */
     int  active_voice;      /* 0..2 for keyboard playing */
+
+    /* Spectrum analyzer smoothing */
+    #define GUI_SPEC_BARS 64
+    float spec_smooth[GUI_SPEC_BARS];
+    float spec_peak[GUI_SPEC_BARS];
 } GuiState;
 
 bool gui_init(GuiState *gui);

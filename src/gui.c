@@ -5,7 +5,11 @@
 #include <math.h>
 
 #define WIN_W 1040
-#define WIN_H 660
+#define WIN_H 768
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 /* Retro C64-inspired palette */
 typedef struct { uint8_t r, g, b, a; } Color;
@@ -89,7 +93,7 @@ static void trigger_piano_note(CliContext *cli, int voice, int midi, bool gate_o
 }
 
 static int piano_hit_test(int mx, int my) {
-    const int px = 16, py = 510, pw = 1008, ph = 84;
+    const int px = 16, py = 618, pw = 1008, ph = 84;
     if (!pt_in(mx, my, px, py, pw, ph)) return -1;
 
     int num_white = 14;
@@ -251,7 +255,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         int mx = ev->button.x, my = ev->button.y;
 
         /* Command bar focus */
-        gui->cmd_focused = pt_in(mx, my, 16, 605, 1008, 24);
+        gui->cmd_focused = pt_in(mx, my, 16, 712, 1008, 24);
 
         /* Header buttons */
         if (pt_in(mx, my, 540, 8, 130, 24)) {
@@ -600,10 +604,116 @@ void gui_render(GuiState *gui, CliContext *cli) {
         fill_rect(r, knob_x, vy + 130, 8, 18, stereo ? C_CYAN : C_DIM);
     }
 
-    /* 5. Live Register Map ($D400-$D420) */
-    fill_rect(r, 16, 370, 1008, 130, C_PANEL);
-    draw_rect(r, 16, 370, 1008, 130, C_BORDER);
-    draw_text(r, 24, 378, "LIVE SID+ REGISTER MAP ($D400-$D420)  [Click a Voice header or type 'poke <addr> <val>']", C_DIM, 1);
+    /* 5. Real-Time Frequency Spectrum Analyzer (512-pt FFT, log-spaced 50Hz..12kHz) */
+    {
+        const int sx = 16, sy = 370, sw = 1008, sh = 98;
+        fill_rect(r, sx, sy, sw, sh, C_PANEL);
+        draw_rect(r, sx, sy, sw, sh, C_BORDER);
+        draw_text(r, sx + 8, sy + 6, "REAL-TIME FREQUENCY SPECTRUM (50 Hz - 12 kHz)", C_DIM, 1);
+
+        float re[SID_SCOPE_LEN], im[SID_SCOPE_LEN];
+        for (int i = 0; i < SID_SCOPE_LEN; i++) {
+            int idx = (snap.scope_pos + i) % SID_SCOPE_LEN;
+            float s = 0.5f * (snap.scope_l[idx] + snap.scope_r[idx]);
+            float win = 0.5f * (1.0f - cosf((float)(2.0 * M_PI * i / (SID_SCOPE_LEN - 1))));
+            re[i] = s * win;
+            im[i] = 0.0f;
+        }
+
+        /* In-place radix-2 Cooley-Tukey FFT (N = 512) */
+        int n = SID_SCOPE_LEN;
+        for (int i = 1, j = 0; i < n; i++) {
+            int bit = n >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) {
+                float tr = re[i]; re[i] = re[j]; re[j] = tr;
+                float ti = im[i]; im[i] = im[j]; im[j] = ti;
+            }
+        }
+        for (int len = 2; len <= n; len <<= 1) {
+            float ang = (float)(-2.0 * M_PI / len);
+            float wlen_r = cosf(ang), wlen_i = sinf(ang);
+            for (int i = 0; i < n; i += len) {
+                float wr = 1.0f, wi = 0.0f;
+                for (int j = 0; j < len / 2; j++) {
+                    int u = i + j, v = i + j + len / 2;
+                    float tr = re[v] * wr - im[v] * wi;
+                    float ti = re[v] * wi + im[v] * wr;
+                    re[v] = re[u] - tr; im[v] = im[u] - ti;
+                    re[u] += tr;      im[u] += ti;
+                    float nwr = wr * wlen_r - wi * wlen_i;
+                    wi = wr * wlen_i + wi * wlen_r;
+                    wr = nwr;
+                }
+            }
+        }
+
+        double sr = snap.sample_rate > 0.0 ? snap.sample_rate : 44100.0;
+        const int gx = sx + 12, gy = sy + 18, gw = sw - 24, gh = sh - 32;
+        fill_rect(r, gx, gy, gw, gh, C_BG);
+
+        /* Subtle dB grid lines */
+        set_col(r, (Color){34, 38, 68, 255});
+        SDL_RenderDrawLine(r, gx, gy + gh / 3, gx + gw, gy + gh / 3);
+        SDL_RenderDrawLine(r, gx, gy + (2 * gh) / 3, gx + gw, gy + (2 * gh) / 3);
+
+        int bar_w = gw / GUI_SPEC_BARS;
+        for (int b = 0; b < GUI_SPEC_BARS; b++) {
+            double f0 = 50.0 * pow(12000.0 / 50.0, (double)b / GUI_SPEC_BARS);
+            double f1 = 50.0 * pow(12000.0 / 50.0, (double)(b + 1) / GUI_SPEC_BARS);
+            int k0 = (int)(f0 * n / sr);
+            int k1 = (int)(f1 * n / sr);
+            if (k0 < 1) k0 = 1;
+            if (k1 < k0) k1 = k0;
+            if (k1 >= n / 2) k1 = n / 2 - 1;
+
+            float max_mag = 0.0f;
+            for (int k = k0; k <= k1; k++) {
+                float m = sqrtf(re[k] * re[k] + im[k] * im[k]) / (float)(n * 0.25f);
+                if (m > max_mag) max_mag = m;
+            }
+            float db = 20.0f * log10f(max_mag + 1e-5f);
+            float norm = (db + 60.0f) / 60.0f; /* -60dB .. 0dB */
+            if (norm < 0.0f) norm = 0.0f;
+            if (norm > 1.0f) norm = 1.0f;
+
+            gui->spec_smooth[b] = gui->spec_smooth[b] * 0.65f + norm * 0.35f;
+            if (gui->spec_smooth[b] > gui->spec_peak[b]) {
+                gui->spec_peak[b] = gui->spec_smooth[b];
+            } else {
+                gui->spec_peak[b] -= 0.012f;
+                if (gui->spec_peak[b] < 0.0f) gui->spec_peak[b] = 0.0f;
+            }
+
+            int bh = (int)(gui->spec_smooth[b] * (gh - 2));
+            int bx = gx + b * bar_w + 1;
+            int bw = bar_w - 2;
+            if (bh > 0) {
+                Color bc = (gui->spec_smooth[b] > 0.78f) ? C_MAGENTA :
+                           (gui->spec_smooth[b] > 0.45f) ? C_AMBER : C_CYAN;
+                fill_rect(r, bx, gy + gh - bh, bw, bh, bc);
+            }
+            int pk_y = gy + gh - (int)(gui->spec_peak[b] * (gh - 2));
+            if (gui->spec_peak[b] > 0.02f) {
+                fill_rect(r, bx, pk_y, bw, 2, C_TEXT);
+            }
+        }
+
+        /* Frequency axis labels */
+        const double lbl_freqs[7] = {60, 125, 250, 500, 1000, 4000, 10000};
+        const char  *lbl_names[7] = {"60", "125", "250", "500", "1k", "4k", "10k"};
+        for (int i = 0; i < 7; i++) {
+            double pos = log(lbl_freqs[i] / 50.0) / log(12000.0 / 50.0);
+            int lx = gx + (int)(pos * gw);
+            draw_text(r, lx, gy + gh + 3, lbl_names[i], C_DIM, 1);
+        }
+    }
+
+    /* 6. Live Register Map ($D400-$D420) */
+    fill_rect(r, 16, 478, 1008, 130, C_PANEL);
+    draw_rect(r, 16, 478, 1008, 130, C_BORDER);
+    draw_text(r, 24, 486, "LIVE SID+ REGISTER MAP ($D400-$D420)  [Click a Voice header or type 'poke <addr> <val>']", C_DIM, 1);
 
     static const char *reg_names[SID_NUM_REGS] = {
         "V1FL","V1FH","V1PL","V1PH","V1CR","V1AD","V1SR",
@@ -618,7 +728,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
         int col = i % 11;
         int row = i / 11;
         int rx = 24 + col * 90;
-        int ry = 398 + row * 32;
+        int ry = 506 + row * 32;
         uint8_t val = sid_peek(&snap, (uint16_t)(SID_BASE_ADDR + i));
 
         Color bg = (val != 0) ? (Color){36, 48, 86, 255} : C_BG;
@@ -634,8 +744,8 @@ void gui_render(GuiState *gui, CliContext *cli) {
         draw_text(r, rx + 4, ry + 14, bot, vc, 1);
     }
 
-    /* 6. Interactive Piano Keyboard */
-    const int px = 16, py = 510, pw = 1008, ph = 84;
+    /* 7. Interactive Piano Keyboard */
+    const int px = 16, py = 618, pw = 1008, ph = 84;
     int num_white = 14;
     int ww = pw / num_white;
     int bw = (ww * 6) / 10;
@@ -662,14 +772,14 @@ void gui_render(GuiState *gui, CliContext *cli) {
         }
     }
 
-    /* 7. Command Bar & Status */
-    fill_rect(r, 16, 605, 1008, 24, C_PANEL);
-    draw_rect(r, 16, 605, 1008, 24, gui->cmd_focused ? C_CYAN : C_BORDER);
+    /* 8. Command Bar & Status */
+    fill_rect(r, 16, 712, 1008, 24, C_PANEL);
+    draw_rect(r, 16, 712, 1008, 24, gui->cmd_focused ? C_CYAN : C_BORDER);
     char cmd_disp[220];
     snprintf(cmd_disp, sizeof(cmd_disp), "CMD> %s%s", gui->cmd_input, gui->cmd_focused ? "_" : "");
-    draw_text(r, 24, 613, cmd_disp, gui->cmd_focused ? C_TEXT : C_DIM, 1);
+    draw_text(r, 24, 720, cmd_disp, gui->cmd_focused ? C_TEXT : C_DIM, 1);
 
-    draw_text(r, 16, 637, gui->status_msg, C_AMBER, 1);
+    draw_text(r, 16, 744, gui->status_msg, C_AMBER, 1);
 
     SDL_RenderPresent(r);
 }
