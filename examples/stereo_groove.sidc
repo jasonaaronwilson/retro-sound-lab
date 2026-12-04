@@ -1,0 +1,221 @@
+// 16-Beat Stereo SID+ Groove
+// Showcases stereo panning, Haas/slapback timing offsets, micro-timing swing,
+// pre-beat filter snaps, and flammed transitions using beat() +/- milli().
+
+bpm = 118;
+loop_beats = 16;
+
+vol = MAX_VOLUME;
+stereo = STEREO_ON;
+
+// Voice 1: Left Pulse Lead
+v1.wave = PULSE;
+v1.pw = PW_NARROW;
+v1.attack = ATK_INSTANT;
+v1.decay = DEC_MED;
+v1.sustain = SUS_HALF;
+v1.release = REL_FAST;
+v1.pan = PAN_LEFT;
+
+// Voice 2: Center Resonant Saw Bass
+v2.wave = SAW;
+v2.attack = ATK_INSTANT;
+v2.decay = DEC_FAST;
+v2.sustain = SUS_HALF;
+v2.release = REL_FAST;
+v2.pan = PAN_CENTER;
+
+// Voice 3: Right Stereo Echo / Arp / Perc
+v3.wave = PULSE;
+v3.pw = PW_THIN;
+v3.attack = ATK_INSTANT;
+v3.decay = DEC_FAST;
+v3.sustain = SUS_ZERO;
+v3.release = REL_FAST;
+v3.pan = PAN_RIGHT;
+
+// Route Voice 2 (Bass) + Voice 1 (Lead) through Low-Pass Filter
+filter.mode = LP;
+filter.cutoff = 650;
+filter.res = 7;
+filter.route = ROUTE_V1 | ROUTE_V2;
+
+// === BAR 1 (Beats 0..4): A minor groove with stereo slapback ===
+beat(0) {
+    v2.freq = A2; v2.gate = ON;
+    v1.freq = A4; v1.gate = ON;
+    v3.wave = PULSE; v3.pan = PAN_RIGHT;
+    filter.cutoff = 650;
+}
+beat(0) + milli(22) {
+    // Stereo Haas echo on Right channel 22ms after Left lead
+    v3.freq = A4; v3.gate = ON;
+}
+beat(0.5) + milli(12) {
+    // Slightly swung off-beat
+    v3.gate = OFF;
+    v2.gate = OFF;
+}
+beat(1) - milli(8) {
+    // Pre-beat gate release for clean transient
+    v1.gate = OFF;
+}
+beat(1) {
+    v2.freq = A2; v2.gate = ON;
+    v3.wave = NOISE; v3.freq = C6; v3.gate = ON;
+}
+beat(1) + milli(35) {
+    v3.gate = OFF;
+}
+beat(1.5) + milli(14) {
+    v1.freq = C5; v1.gate = ON;
+    v2.freq = E3; v2.gate = ON;
+}
+beat(1.5) + milli(34) {
+    v3.wave = PULSE; v3.freq = C5; v3.gate = ON;
+}
+beat(2) {
+    v1.freq = E5; v1.gate = ON;
+    v2.freq = A2; v2.gate = ON;
+    filter.cutoff = 850;
+}
+beat(2) + milli(20) {
+    v3.freq = E5; v3.gate = ON;
+}
+beat(3) - milli(10) {
+    v1.gate = OFF; v2.gate = OFF; v3.gate = OFF;
+}
+beat(3) {
+    // Stereo flam snare (Left then Right 16ms later)
+    v1.wave = NOISE; v1.freq = G5; v1.gate = ON;
+}
+beat(3) + milli(16) {
+    v3.wave = NOISE; v3.freq = A5; v3.gate = ON;
+}
+beat(3) + milli(75) {
+    v1.gate = OFF; v3.gate = OFF;
+    v1.wave = PULSE;
+}
+
+// === BAR 2 (Beats 4..8): F major shift + PWM shimmer ===
+beat(4) {
+    v2.freq = F2; v2.gate = ON;
+    v1.freq = F4; v1.gate = ON;
+    v1.pw = PW_SQUARE;
+    filter.cutoff = 720;
+}
+beat(4) + milli(24) {
+    v3.wave = SAW; v3.freq = A4; v3.gate = ON;
+}
+beat(5) {
+    v2.freq = F3; v2.gate = ON;
+    v3.wave = NOISE; v3.freq = D6; v3.gate = ON;
+}
+beat(5) + milli(30) {
+    v3.gate = OFF;
+}
+beat(5.5) + milli(12) {
+    v1.freq = A4; v1.gate = ON;
+}
+beat(6) {
+    v2.freq = F2; v2.gate = ON;
+    v1.freq = C5; v1.gate = ON;
+    filter.cutoff = 1050;
+}
+beat(6) + milli(18) {
+    v3.wave = PULSE; v3.freq = C5; v3.gate = ON;
+}
+beat(7) {
+    v2.freq = G2; v2.gate = ON;
+    v1.freq = D5; v1.gate = ON;
+}
+beat(7) + milli(18) {
+    v3.freq = B4; v3.gate = ON;
+}
+beat(8) - milli(12) {
+    v1.gate = OFF; v2.gate = OFF; v3.gate = OFF;
+}
+
+// === BAR 3 (Beats 8..12): C major -> G major stereo ping-pong ===
+beat(8) {
+    v2.freq = C3; v2.gate = ON;
+    v1.wave = SAW | PULSE; v1.freq = E5; v1.gate = ON;
+    filter.cutoff = 1200;
+}
+beat(8) + milli(20) {
+    v3.wave = PULSE; v3.freq = G5; v3.gate = ON;
+}
+beat(9) {
+    v2.freq = C2; v2.gate = ON;
+    v3.wave = NOISE; v3.freq = C6; v3.gate = ON;
+}
+beat(9) + milli(28) {
+    v3.gate = OFF;
+}
+beat(10) {
+    v2.freq = G2; v2.gate = ON;
+    v1.freq = D5; v1.gate = ON;
+    filter.cutoff = 900;
+}
+beat(10) + milli(22) {
+    v3.wave = PULSE; v3.freq = B4; v3.gate = ON;
+}
+beat(11) {
+    v2.freq = G3; v2.gate = ON;
+    v1.freq = B4; v1.gate = ON;
+}
+beat(11) + milli(15) {
+    v3.wave = NOISE; v3.freq = A5; v3.gate = ON;
+}
+beat(11.5) + milli(10) {
+    v3.gate = OFF;
+    v1.gate = OFF;
+}
+
+// === BAR 4 (Beats 12..16): D minor -> E7 turnaround with rapid stereo rolls ===
+beat(12) {
+    v2.freq = D2; v2.gate = ON;
+    v1.wave = PULSE; v1.pw = PW_NARROW; v1.freq = F5; v1.gate = ON;
+    filter.cutoff = 1350;
+}
+beat(12) + milli(18) {
+    v3.wave = PULSE; v3.freq = D5; v3.gate = ON;
+}
+beat(13) {
+    v2.freq = D3; v2.gate = ON;
+    v1.freq = E5; v1.gate = ON;
+}
+beat(13) + milli(20) {
+    v3.wave = NOISE; v3.freq = D6; v3.gate = ON;
+}
+beat(13) + milli(50) {
+    v3.gate = OFF;
+}
+beat(14) {
+    v2.freq = E2; v2.gate = ON;
+    v1.freq = G#4; v1.gate = ON;
+    filter.cutoff = 1600;
+}
+beat(14) + milli(16) {
+    v3.wave = SAW; v3.freq = B4; v3.gate = ON;
+}
+beat(15) {
+    // Rapid stereo turnaround roll
+    v2.freq = E3; v2.gate = ON;
+    v1.freq = B4; v1.gate = ON;
+}
+beat(15) + milli(18) {
+    v3.freq = E5; v3.gate = ON;
+}
+beat(15.5) - milli(10) {
+    v1.freq = E5; v1.gate = ON;
+}
+beat(15.5) + milli(12) {
+    v3.freq = G#5; v3.gate = ON;
+}
+beat(16) - milli(15) {
+    // Cleanly release all gates 15ms before loop wrap
+    v1.gate = OFF;
+    v2.gate = OFF;
+    v3.gate = OFF;
+}

@@ -11,11 +11,16 @@ void script_init(SidScript *sc) {
     sc->bpm = 120.0;
 }
 
+static double block_time_sec(const SidScript *sc, const ScriptBlock *blk) {
+    double bpm = sc->bpm > 0.0 ? sc->bpm : 120.0;
+    return blk->trig_beats * (60.0 / bpm) + blk->trig_milli / 1000.0;
+}
+
 void script_reset_playback(SidScript *sc) {
     sc->elapsed_sec = 0.0;
     for (int i = 0; i < sc->num_blocks; i++) {
         sc->blocks[i].fired = false;
-        sc->blocks[i].next_fire = sc->blocks[i].trig_param;
+        sc->blocks[i].next_fire_sec = block_time_sec(sc, &sc->blocks[i]);
     }
 }
 
@@ -352,6 +357,71 @@ static bool parse_assignment(const char **pp, SidScript *sc, SidChip *sid, Scrip
     return true;
 }
 
+static bool parse_time_term(const char **pp, double *out_beats, double *out_milli, char *err_buf, int err_len) {
+    const char *p = skip_ws_and_comments(*pp);
+    bool is_beat = (strncasecmp(p, "beat", 4) == 0 && (p[4] == '(' || isspace((unsigned char)p[4])));
+    bool is_milli = (strncasecmp(p, "milli", 5) == 0 && (p[5] == '(' || isspace((unsigned char)p[5])));
+
+    if (!is_beat && !is_milli) {
+        snprintf(err_buf, err_len, "Expected 'beat(...)' or 'milli(...)'");
+        return false;
+    }
+
+    p += is_beat ? 4 : 5;
+    p = skip_ws_and_comments(p);
+    if (*p != '(') {
+        snprintf(err_buf, err_len, "Expected '(' after %s", is_beat ? "beat" : "milli");
+        return false;
+    }
+    p++;
+    char *end = NULL;
+    double param = strtod(p, &end);
+    if (end == p) {
+        snprintf(err_buf, err_len, "Expected number inside %s(...)", is_beat ? "beat" : "milli");
+        return false;
+    }
+    p = skip_ws_and_comments(end);
+    if (*p != ')') {
+        snprintf(err_buf, err_len, "Expected ')'");
+        return false;
+    }
+    p++;
+
+    *out_beats = is_beat ? param : 0.0;
+    *out_milli = is_milli ? param : 0.0;
+    *pp = p;
+    return true;
+}
+
+static bool parse_time_expr(const char **pp, double *out_beats, double *out_milli, char *err_buf, int err_len) {
+    double b = 0.0, m = 0.0;
+    if (!parse_time_term(pp, &b, &m, err_buf, err_len)) return false;
+
+    double total_b = b;
+    double total_m = m;
+    for (;;) {
+        const char *p = skip_ws_and_comments(*pp);
+        if (*p != '+' && *p != '-') {
+            *pp = p;
+            break;
+        }
+        char op = *p++;
+        *pp = p;
+        if (!parse_time_term(pp, &b, &m, err_buf, err_len)) return false;
+        if (op == '+') {
+            total_b += b;
+            total_m += m;
+        } else {
+            total_b -= b;
+            total_m -= m;
+        }
+    }
+
+    *out_beats = total_b;
+    *out_milli = total_m;
+    return true;
+}
+
 bool script_parse_text(SidScript *sc, SidChip *sid, const char *text, char *err_buf, int err_len) {
     const char *p = text;
     while (*(p = skip_ws_and_comments(p))) {
@@ -365,25 +435,8 @@ bool script_parse_text(SidScript *sc, SidChip *sid, const char *text, char *err_
         bool is_milli = (strncasecmp(p, "milli", 5) == 0 && (p[5] == '(' || isspace((unsigned char)p[5])));
 
         if (is_beat || is_milli) {
-            p += is_beat ? 4 : 5;
-            p = skip_ws_and_comments(p);
-            if (*p != '(') {
-                snprintf(err_buf, err_len, "Expected '(' after %s", is_beat ? "beat" : "milli");
-                return false;
-            }
-            p++;
-            char *end = NULL;
-            double param = strtod(p, &end);
-            if (end == p) {
-                snprintf(err_buf, err_len, "Expected number inside %s(...)", is_beat ? "beat" : "milli");
-                return false;
-            }
-            p = skip_ws_and_comments(end);
-            if (*p != ')') {
-                snprintf(err_buf, err_len, "Expected ')'");
-                return false;
-            }
-            p = skip_ws_and_comments(p + 1);
+            double trig_b = 0.0, trig_m = 0.0;
+            if (!parse_time_expr(&p, &trig_b, &trig_m, err_buf, err_len)) return false;
 
             if (sc->num_blocks >= SCRIPT_MAX_BLOCKS) {
                 snprintf(err_buf, err_len, "Too many timed blocks (max %d)", SCRIPT_MAX_BLOCKS);
@@ -391,10 +444,10 @@ bool script_parse_text(SidScript *sc, SidChip *sid, const char *text, char *err_
             }
             ScriptBlock *blk = &sc->blocks[sc->num_blocks++];
             memset(blk, 0, sizeof(*blk));
-            if (is_beat) blk->trig_type = is_every ? TRIG_BEAT_EVERY : TRIG_BEAT_AT;
-            else         blk->trig_type = is_every ? TRIG_MILLI_EVERY : TRIG_MILLI_AT;
-            blk->trig_param = param;
-            blk->next_fire = param;
+            blk->trig_type = is_every ? TRIG_EVERY : TRIG_AT;
+            blk->trig_beats = trig_b;
+            blk->trig_milli = trig_m;
+            blk->next_fire_sec = block_time_sec(sc, blk);
 
             if (*p == '{') {
                 p++;
@@ -467,58 +520,37 @@ void script_tick(SidScript *sc, SidChip *sid, double dt) {
     if (!sc->running || sc->num_blocks == 0) return;
 
     sc->elapsed_sec += dt;
-    double beats = sc->elapsed_sec * (sc->bpm / 60.0);
-    double milli = sc->elapsed_sec * 1000.0;
+    double bpm = sc->bpm > 0.0 ? sc->bpm : 120.0;
+    double loop_sec = 0.0;
+    if (sc->loop_beats > 0.0) loop_sec += sc->loop_beats * (60.0 / bpm);
+    if (sc->loop_milli > 0.0) loop_sec += sc->loop_milli / 1000.0;
 
-    if (sc->loop_beats > 0.0 && beats >= sc->loop_beats) {
-        sc->elapsed_sec -= sc->loop_beats * (60.0 / sc->bpm);
-        beats = sc->elapsed_sec * (sc->bpm / 60.0);
-        milli = sc->elapsed_sec * 1000.0;
+    if (loop_sec > 0.0 && sc->elapsed_sec >= loop_sec) {
+        sc->elapsed_sec -= loop_sec;
         for (int i = 0; i < sc->num_blocks; i++) {
             sc->blocks[i].fired = false;
-            sc->blocks[i].next_fire = sc->blocks[i].trig_param;
-        }
-    } else if (sc->loop_milli > 0.0 && milli >= sc->loop_milli) {
-        sc->elapsed_sec -= sc->loop_milli / 1000.0;
-        beats = sc->elapsed_sec * (sc->bpm / 60.0);
-        milli = sc->elapsed_sec * 1000.0;
-        for (int i = 0; i < sc->num_blocks; i++) {
-            sc->blocks[i].fired = false;
-            sc->blocks[i].next_fire = sc->blocks[i].trig_param;
+            sc->blocks[i].next_fire_sec = block_time_sec(sc, &sc->blocks[i]);
         }
     }
 
     for (int i = 0; i < sc->num_blocks; i++) {
         ScriptBlock *blk = &sc->blocks[i];
+        double trig_sec = block_time_sec(sc, blk);
+        if (trig_sec < 0.0) trig_sec = 0.0;
         bool fire = false;
-        switch (blk->trig_type) {
-            case TRIG_BEAT_AT:
-                if (!blk->fired && beats >= blk->trig_param) {
-                    blk->fired = true;
-                    fire = true;
-                }
-                break;
-            case TRIG_BEAT_EVERY:
-                if (blk->trig_param > 0.0 && beats >= blk->next_fire) {
-                    blk->next_fire += blk->trig_param;
-                    fire = true;
-                }
-                break;
-            case TRIG_MILLI_AT:
-                if (!blk->fired && milli >= blk->trig_param) {
-                    blk->fired = true;
-                    fire = true;
-                }
-                break;
-            case TRIG_MILLI_EVERY:
-                if (blk->trig_param > 0.0 && milli >= blk->next_fire) {
-                    blk->next_fire += blk->trig_param;
-                    fire = true;
-                }
-                break;
-            default:
-                break;
+
+        if (blk->trig_type == TRIG_AT) {
+            if (!blk->fired && sc->elapsed_sec >= trig_sec) {
+                blk->fired = true;
+                fire = true;
+            }
+        } else if (blk->trig_type == TRIG_EVERY) {
+            if (trig_sec > 0.0 && sc->elapsed_sec >= blk->next_fire_sec) {
+                blk->next_fire_sec += trig_sec;
+                fire = true;
+            }
         }
+
         if (fire) {
             for (int a = 0; a < blk->num_assigns; a++) {
                 script_apply_assign(sid, &blk->assigns[a]);

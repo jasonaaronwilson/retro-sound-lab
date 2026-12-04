@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 2
+#define RETRO_SOUND_LAB_VERSION 4
 
 typedef struct {
     SidChip   *sid;

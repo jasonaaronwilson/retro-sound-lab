@@ -7,10 +7,8 @@
 
 typedef enum {
     TRIG_IMMEDIATE = 0,
-    TRIG_BEAT_AT,
-    TRIG_BEAT_EVERY,
-    TRIG_MILLI_AT,
-    TRIG_MILLI_EVERY
+    TRIG_AT,
+    TRIG_EVERY
 } ScriptTrigType;
 
 typedef enum {
@@ -66,8 +64,9 @@ typedef struct {
 
 typedef struct {
     ScriptTrigType trig_type;
-    double         trig_param;      /* beat number or milliseconds */
-    double         next_fire;       /* runtime state for EVERY triggers */
+    double         trig_beats;      /* beat component of time expression */
+    double         trig_milli;      /* millisecond component of time expression */
+    double         next_fire_sec;   /* runtime state for EVERY triggers (seconds) */
     bool           fired;           /* runtime state for AT triggers */
     int            num_assigns;
     ScriptAssign   assigns[SCRIPT_MAX_ASSIGNS_PER_BLOCK];
