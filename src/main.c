@@ -3,9 +3,10 @@
 #include "gui.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 5
+#define RETRO_SOUND_LAB_VERSION 7
 
 typedef struct {
     SidChip   *sid;
@@ -120,5 +121,7 @@ int main(int argc, char *argv[]) {
     gui_destroy(&gui);
     SDL_DestroyMutex(lock);
     SDL_Quit();
-    return 0;
+    printf("\n");
+    fflush(stdout);
+    exit(0);
 }

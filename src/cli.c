@@ -2,7 +2,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
+#include <sys/select.h>
+#include <unistd.h>
 
 static bool parse_num(const char *s, long *out) {
     if (!s || !*s) return false;
@@ -517,7 +520,21 @@ int cli_thread_func(void *userdata) {
     printf("SID> ");
     fflush(stdout);
 
-    while (fgets(line, sizeof(line), stdin) != NULL) {
+    for (;;) {
+        SDL_LockMutex(ctx->lock);
+        bool done = *ctx->quit_flag;
+        SDL_UnlockMutex(ctx->lock);
+        if (done) break;
+
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(STDIN_FILENO, &rfds);
+        struct timeval tv = {0, 100000}; /* 100ms */
+        int sel = select(STDIN_FILENO + 1, &rfds, NULL, NULL, &tv);
+        if (sel <= 0) continue;
+
+        if (fgets(line, sizeof(line), stdin) == NULL) break;
+
         /* Strip trailing newline */
         size_t len = strlen(line);
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {

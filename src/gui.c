@@ -180,7 +180,11 @@ void gui_destroy(GuiState *gui) {
 }
 
 bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
-    if (ev->type == SDL_QUIT) {
+    if (ev->type == SDL_QUIT ||
+        (ev->type == SDL_WINDOWEVENT && ev->window.event == SDL_WINDOWEVENT_CLOSE)) {
+        SDL_LockMutex(cli->lock);
+        *cli->quit_flag = true;
+        SDL_UnlockMutex(cli->lock);
         return false;
     }
 
@@ -199,10 +203,15 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         SDL_Keycode sym = ev->key.keysym.sym;
         if (ev->key.repeat) return true;
 
+        if (sym == SDLK_ESCAPE) {
+            SDL_LockMutex(cli->lock);
+            *cli->quit_flag = true;
+            SDL_UnlockMutex(cli->lock);
+            return false;
+        }
+
         if (gui->cmd_focused) {
-            if (sym == SDLK_ESCAPE) {
-                gui->cmd_focused = false;
-            } else if (sym == SDLK_BACKSPACE) {
+            if (sym == SDLK_BACKSPACE) {
                 int len = (int)strlen(gui->cmd_input);
                 if (len > 0) gui->cmd_input[len - 1] = '\0';
             } else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
