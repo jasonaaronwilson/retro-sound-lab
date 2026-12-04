@@ -531,8 +531,11 @@ static bool parse_assignment(const char **pp, SidScript *sc, SoundRack *rack, Sc
                 return false;
             }
             blk->assigns[blk->num_assigns++] = a;
-        } else if (rack) {
-            script_apply_assign(rack, &a);
+        } else {
+            if (sc->setup_count < 64) {
+                sc->setup[sc->setup_count++] = a;
+            }
+            if (rack) script_apply_assign(rack, &a);
         }
     }
 
@@ -657,6 +660,7 @@ bool script_parse_text(SidScript *sc, SoundRack *rack, const char *text, char *e
             if (!parse_assignment(&p, sc, rack, NULL, err_buf, err_len)) return false;
         }
     }
+    sc->total_sec = script_total_duration_sec(sc);
     return true;
 }
 
@@ -754,6 +758,89 @@ void script_print_fields(void) {
     fflush(stdout);
 }
 
+double script_total_duration_sec(const SidScript *sc) {
+    double bpm = sc->bpm > 0.0 ? sc->bpm : 120.0;
+    double loop_sec = 0.0;
+    if (sc->loop_beats > 0.0) loop_sec += sc->loop_beats * (60.0 / bpm);
+    if (sc->loop_milli > 0.0) loop_sec += sc->loop_milli / 1000.0;
+    if (loop_sec > 0.0) return loop_sec;
+
+    double max_t = 0.0;
+    for (int i = 0; i < sc->num_blocks; i++) {
+        double t = block_time_sec(sc, &sc->blocks[i]);
+        if (t > max_t) max_t = t;
+    }
+    return (max_t > 0.0) ? (max_t + 0.5) : 1.0;
+}
+
+void script_seek(SidScript *sc, SoundRack *rack, double target_sec) {
+    if (!sc->loaded) return;
+    double dur = sc->total_sec > 0.0 ? sc->total_sec : script_total_duration_sec(sc);
+    if (target_sec < 0.0) target_sec = 0.0;
+    if (target_sec > dur) target_sec = dur;
+
+    /* Silence all voices and replay top-level setup */
+    int tv = rack_total_voices(rack);
+    for (int v = 0; v < tv; v++) {
+        rack_set_voice_gate(rack, v, false);
+    }
+    for (int i = 0; i < sc->setup_count; i++) {
+        script_apply_assign(rack, &sc->setup[i]);
+    }
+
+    script_reset_playback(sc);
+    sc->elapsed_sec = target_sec;
+
+    /* Fast-forward all blocks <= target_sec */
+    for (int i = 0; i < sc->num_blocks; i++) {
+        ScriptBlock *blk = &sc->blocks[i];
+        double trig_sec = block_time_sec(sc, blk);
+        if (trig_sec < 0.0) trig_sec = 0.0;
+        if (blk->trig_type == TRIG_AT) {
+            if (target_sec >= trig_sec) {
+                blk->fired = true;
+                for (int a = 0; a < blk->num_assigns; a++) {
+                    script_apply_assign(rack, &blk->assigns[a]);
+                }
+            }
+        } else if (blk->trig_type == TRIG_EVERY && trig_sec > 0.0) {
+            while (blk->next_fire_sec <= target_sec) {
+                for (int a = 0; a < blk->num_assigns; a++) {
+                    script_apply_assign(rack, &blk->assigns[a]);
+                }
+                blk->next_fire_sec += trig_sec;
+            }
+        }
+    }
+
+    /* If paused, keep gates quiet while preserving register state */
+    if (!sc->running) {
+        for (int v = 0; v < tv; v++) {
+            rack_set_voice_gate(rack, v, false);
+        }
+    }
+}
+
+static const char *sid_demo_src =
+    "bpm = 118; loop_beats = 4; vol = MAX_VOLUME; stereo = STEREO_ON;\n"
+    "v1.wave = PULSE; v1.pw = PW_NARROW; v1.pan = PAN_LEFT;\n"
+    "v1.attack = ATK_INSTANT; v1.decay = DEC_MED; v1.sustain = SUS_HALF; v1.release = REL_FAST;\n"
+    "v2.wave = SAW; v2.pan = PAN_CENTER;\n"
+    "v2.attack = ATK_INSTANT; v2.decay = DEC_FAST; v2.sustain = SUS_HALF; v2.release = REL_FAST;\n"
+    "v3.wave = NOISE; v3.freq = C6; v3.pan = PAN_RIGHT;\n"
+    "v3.attack = ATK_INSTANT; v3.decay = DEC_FAST; v3.sustain = SUS_ZERO; v3.release = REL_FAST;\n"
+    "filter.mode = LP; filter.cutoff = 750; filter.res = 6; filter.route = ROUTE_V2;\n"
+    "beat(0) { v1.freq = A4; v1.gate = ON; v2.freq = A2; v2.gate = ON; }\n"
+    "beat(0.5) { v3.gate = ON; }\n"
+    "beat(0.5) + milli(35) { v3.gate = OFF; }\n"
+    "beat(1) { v1.freq = C5; v2.freq = A3; }\n"
+    "beat(1.5) { v3.gate = ON; }\n"
+    "beat(1.5) + milli(35) { v3.gate = OFF; }\n"
+    "beat(2) { v1.freq = E5; v2.freq = F2; }\n"
+    "beat(3) { v1.freq = G5; v2.freq = G2; v3.gate = ON; }\n"
+    "beat(3) + milli(45) { v3.gate = OFF; }\n"
+    "beat(4) - milli(15) { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }\n";
+
 static const char *ym2612_demo_src =
     "bpm = 128; loop_beats = 4; vol = MAX_VOLUME;\n"
     "v1.wave = SAW;   v1.algo = 4; v1.fb = 6; v1.pan = PAN_LEFT;\n"
@@ -790,15 +877,14 @@ static const char *ym2608_demo_src =
     "beat(4) - milli(15) { v1.gate = OFF; v2.gate = OFF; v7.gate = OFF; v9.gate = OFF; }\n";
 
 bool script_start_demo_for_rack(SidScript *sc, SoundRack *rack) {
+    ChipType ctype = rack->chips[0].type;
     script_stop_demo(sc, rack);
-    if (rack->chips[0].type == CHIP_SID) {
-        sid_demo_start(&rack->chips[0].sid);
-        return true;
-    }
-    const char *src = (rack->chips[0].type == CHIP_YM2608) ? ym2608_demo_src : ym2612_demo_src;
+    const char *src = (ctype == CHIP_YM2608) ? ym2608_demo_src :
+                      (ctype == CHIP_YM2612) ? ym2612_demo_src : sid_demo_src;
     char err[128];
     script_init(sc);
-    snprintf(sc->filename, sizeof(sc->filename), "[built-in demo]");
+    snprintf(sc->filename, sizeof(sc->filename), "%s Built-in Demo", chip_type_name(ctype));
+    snprintf(sc->title, sizeof(sc->title), "%s Built-in Demo", chip_type_name(ctype));
     if (!script_parse_text(sc, rack, src, err, sizeof(err))) return false;
     sc->loaded = true;
     sc->running = true;

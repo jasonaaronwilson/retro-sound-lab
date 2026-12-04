@@ -9,7 +9,7 @@
 #include <strings.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 15
+#define RETRO_SOUND_LAB_VERSION 17
 
 typedef struct {
     SoundRack *rack;
@@ -57,6 +57,8 @@ int main(int argc, char *argv[]) {
                 if (script_parse_text(script, &rack, rslab_txt, err, sizeof(err))) {
                     script->loaded = true;
                     script->running = (script->num_blocks > 0);
+                    snprintf(script->filename, sizeof(script->filename), "%s", argv[1]);
+                    snprintf(script->title, sizeof(script->title), "%s", info.name[0] ? info.name : argv[1]);
                     script_reset_playback(script);
                     printf("\n%s\n", rslab_txt);
                     fflush(stdout);

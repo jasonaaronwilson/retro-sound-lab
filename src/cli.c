@@ -512,6 +512,7 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         script_stop_demo(ctx->script, ctx->rack);
         script_init(ctx->script);
         snprintf(ctx->script->filename, sizeof(ctx->script->filename), "%s", argv[1]);
+        snprintf(ctx->script->title, sizeof(ctx->script->title), "%s", info.name[0] ? info.name : argv[1]);
         bool ok = script_parse_text(ctx->script, ctx->rack, rslab_txt, err, sizeof(err));
         if (ok) {
             ctx->script->loaded = true;

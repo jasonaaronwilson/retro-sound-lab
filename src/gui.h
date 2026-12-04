@@ -26,6 +26,20 @@ typedef struct {
     #define GUI_SPEC_BARS 64
     float spec_smooth[GUI_SPEC_BARS];
     float spec_peak[GUI_SPEC_BARS];
+
+    /* Timeline scrubber drag state */
+    bool scrubbing;
+
+    /* Modal file load dialog (*.rslab, *.sid) */
+    bool load_dialog_open;
+    char browser_dir[512];
+    int  browser_count;
+    int  browser_scroll;
+    int  browser_sel;
+    struct {
+        char name[128];
+        bool is_dir;
+    } browser_entries[256];
 } GuiState;
 
 bool gui_init(GuiState *gui);

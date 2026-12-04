@@ -85,13 +85,19 @@ typedef struct {
     double      loop_beats;         /* >0 to loop beat timeline */
     double      loop_milli;         /* >0 to loop milli timeline */
     double      elapsed_sec;
+    double      total_sec;          /* total document duration in seconds */
+    int         setup_count;
+    ScriptAssign setup[64];         /* top-level setup assignments for clean seek */
     int         num_blocks;
     ScriptBlock blocks[SCRIPT_MAX_BLOCKS];
     char        filename[128];
+    char        title[64];
 } SidScript;
 
 void script_init(SidScript *sc);
 void script_reset_playback(SidScript *sc);
+double script_total_duration_sec(const SidScript *sc);
+void script_seek(SidScript *sc, SoundRack *rack, double target_sec);
 
 /*
  * Parse a script from text (file contents or inline snippet).
