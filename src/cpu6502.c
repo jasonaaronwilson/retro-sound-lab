@@ -303,6 +303,89 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
             case 0xD8: c->p &= ~FLAG_D; break;
             case 0xF8: c->p |= FLAG_D;  break;
             case 0xEA: break;
+            /* Undocumented 6502 opcodes (widely used in C64 SID players) */
+            /* 1-byte NOPs */
+            case 0x1A: case 0x3A: case 0x5A: case 0x7A: case 0xDA: case 0xFA: break;
+            /* 2-byte NOPs */
+            case 0x80: case 0x82: case 0x89: case 0xC2: case 0xE2:
+            case 0x04: case 0x44: case 0x64:
+            case 0x14: case 0x34: case 0x54: case 0x74: case 0xD4: case 0xF4:
+                c->pc++; break;
+            /* 3-byte NOPs */
+            case 0x0C: case 0x1C: case 0x3C: case 0x5C: case 0x7C: case 0xDC: case 0xFC:
+                c->pc += 2; break;
+            /* AXS / SBX #imm: X = (A & X) - imm */
+            case 0xCB: {
+                uint8_t v = rd(c, am_imm(c));
+                uint8_t ax = c->a & c->x;
+                c->p = (c->p & ~FLAG_C) | (ax >= v ? FLAG_C : 0);
+                c->x = (uint8_t)(ax - v);
+                set_zn(c, c->x);
+                break;
+            }
+            /* ANC #imm */
+            case 0x0B: case 0x2B:
+                c->a &= rd(c, am_imm(c)); set_zn(c, c->a);
+                c->p = (c->p & ~FLAG_C) | (c->a >> 7);
+                break;
+            /* ALR #imm */
+            case 0x4B:
+                c->a &= rd(c, am_imm(c));
+                c->p = (c->p & ~FLAG_C) | (c->a & 1);
+                c->a >>= 1; set_zn(c, c->a);
+                break;
+            /* ARR #imm */
+            case 0x6B: {
+                uint8_t ci = (c->p & FLAG_C) << 7;
+                c->a = ((c->a & rd(c, am_imm(c))) >> 1) | ci;
+                set_zn(c, c->a);
+                c->p = (c->p & ~FLAG_C) | ((c->a >> 6) & 1);
+                break;
+            }
+            /* LAX (LDA + LDX) */
+            case 0xA7: c->a = c->x = rd(c, am_zp(c));   set_zn(c, c->a); break;
+            case 0xB7: c->a = c->x = rd(c, am_zpy(c));  set_zn(c, c->a); break;
+            case 0xAF: c->a = c->x = rd(c, am_abs(c));  set_zn(c, c->a); break;
+            case 0xBF: c->a = c->x = rd(c, am_absy(c)); set_zn(c, c->a); break;
+            case 0xA3: c->a = c->x = rd(c, am_izx(c));  set_zn(c, c->a); break;
+            case 0xB3: c->a = c->x = rd(c, am_izy(c));  set_zn(c, c->a); break;
+            /* SAX (STA & STX) */
+            case 0x87: wr(c, am_zp(c),  c->a & c->x); break;
+            case 0x97: wr(c, am_zpy(c), c->a & c->x); break;
+            case 0x8F: wr(c, am_abs(c), c->a & c->x); break;
+            case 0x83: wr(c, am_izx(c), c->a & c->x); break;
+            /* DCP (DEC + CMP) */
+            case 0xC7: { uint16_t a=am_zp(c);   uint8_t v=rd(c,a)-1; wr(c,a,v); cmp(c,c->a,v); break; }
+            case 0xD7: { uint16_t a=am_zpx(c);  uint8_t v=rd(c,a)-1; wr(c,a,v); cmp(c,c->a,v); break; }
+            case 0xCF: { uint16_t a=am_abs(c);  uint8_t v=rd(c,a)-1; wr(c,a,v); cmp(c,c->a,v); break; }
+            case 0xDF: { uint16_t a=am_absx(c); uint8_t v=rd(c,a)-1; wr(c,a,v); cmp(c,c->a,v); break; }
+            case 0xDB: { uint16_t a=am_absy(c); uint8_t v=rd(c,a)-1; wr(c,a,v); cmp(c,c->a,v); break; }
+            case 0xC3: { uint16_t a=am_izx(c);  uint8_t v=rd(c,a)-1; wr(c,a,v); cmp(c,c->a,v); break; }
+            case 0xD3: { uint16_t a=am_izy(c);  uint8_t v=rd(c,a)-1; wr(c,a,v); cmp(c,c->a,v); break; }
+            /* ISC (INC + SBC) */
+            case 0xE7: { uint16_t a=am_zp(c);   uint8_t v=rd(c,a)+1; wr(c,a,v); sbc(c,v); break; }
+            case 0xF7: { uint16_t a=am_zpx(c);  uint8_t v=rd(c,a)+1; wr(c,a,v); sbc(c,v); break; }
+            case 0xEF: { uint16_t a=am_abs(c);  uint8_t v=rd(c,a)+1; wr(c,a,v); sbc(c,v); break; }
+            case 0xFF: { uint16_t a=am_absx(c); uint8_t v=rd(c,a)+1; wr(c,a,v); sbc(c,v); break; }
+            case 0xFB: { uint16_t a=am_absy(c); uint8_t v=rd(c,a)+1; wr(c,a,v); sbc(c,v); break; }
+            case 0xE3: { uint16_t a=am_izx(c);  uint8_t v=rd(c,a)+1; wr(c,a,v); sbc(c,v); break; }
+            case 0xF3: { uint16_t a=am_izy(c);  uint8_t v=rd(c,a)+1; wr(c,a,v); sbc(c,v); break; }
+            /* SLO (ASL + ORA) */
+            case 0x07: { uint16_t a=am_zp(c);   uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v>>7); v<<=1; wr(c,a,v); c->a|=v; set_zn(c,c->a); break; }
+            case 0x17: { uint16_t a=am_zpx(c);  uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v>>7); v<<=1; wr(c,a,v); c->a|=v; set_zn(c,c->a); break; }
+            case 0x0F: { uint16_t a=am_abs(c);  uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v>>7); v<<=1; wr(c,a,v); c->a|=v; set_zn(c,c->a); break; }
+            case 0x1F: { uint16_t a=am_absx(c); uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v>>7); v<<=1; wr(c,a,v); c->a|=v; set_zn(c,c->a); break; }
+            case 0x1B: { uint16_t a=am_absy(c); uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v>>7); v<<=1; wr(c,a,v); c->a|=v; set_zn(c,c->a); break; }
+            case 0x03: { uint16_t a=am_izx(c);  uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v>>7); v<<=1; wr(c,a,v); c->a|=v; set_zn(c,c->a); break; }
+            case 0x13: { uint16_t a=am_izy(c);  uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v>>7); v<<=1; wr(c,a,v); c->a|=v; set_zn(c,c->a); break; }
+            /* SRE (LSR + EOR) */
+            case 0x47: { uint16_t a=am_zp(c);   uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v&1); v>>=1; wr(c,a,v); c->a^=v; set_zn(c,c->a); break; }
+            case 0x57: { uint16_t a=am_zpx(c);  uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v&1); v>>=1; wr(c,a,v); c->a^=v; set_zn(c,c->a); break; }
+            case 0x4F: { uint16_t a=am_abs(c);  uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v&1); v>>=1; wr(c,a,v); c->a^=v; set_zn(c,c->a); break; }
+            case 0x5F: { uint16_t a=am_absx(c); uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v&1); v>>=1; wr(c,a,v); c->a^=v; set_zn(c,c->a); break; }
+            case 0x5B: { uint16_t a=am_absy(c); uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v&1); v>>=1; wr(c,a,v); c->a^=v; set_zn(c,c->a); break; }
+            case 0x43: { uint16_t a=am_izx(c);  uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v&1); v>>=1; wr(c,a,v); c->a^=v; set_zn(c,c->a); break; }
+            case 0x53: { uint16_t a=am_izy(c);  uint8_t v=rd(c,a); c->p=(c->p&~FLAG_C)|(v&1); v>>=1; wr(c,a,v); c->a^=v; set_zn(c,c->a); break; }
             /* BRK / unknown -> return */
             case 0x00: return;
             default:   return;

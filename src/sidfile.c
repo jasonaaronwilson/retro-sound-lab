@@ -57,14 +57,19 @@ typedef struct {
 
 static void capture_hook(void *userdata, uint16_t addr, uint8_t val) {
     CaptureCtx *ctx = (CaptureCtx *)userdata;
-    if (addr >= 0xD400 && addr <= 0xD418) {
-        int r = addr - 0xD400;
-        ctx->sid_regs[0][r] = val;
-        ctx->dirty[0][r] = true;
-    } else if (ctx->second_sid != 0 && addr >= ctx->second_sid && addr <= (uint16_t)(ctx->second_sid + 24)) {
+    if (ctx->second_sid != 0 && addr >= ctx->second_sid && addr <= (uint16_t)(ctx->second_sid + 0x1F)) {
         int r = addr - ctx->second_sid;
-        ctx->sid_regs[1][r] = val;
-        ctx->dirty[1][r] = true;
+        if (r < 25) {
+            ctx->sid_regs[1][r] = val;
+            ctx->dirty[1][r] = true;
+        }
+    } else if (addr >= 0xD400 && addr <= 0xD7FF) {
+        /* On C64, $D400-$D7FF mirrors $D400-$D41F every 32 bytes */
+        int r = addr & 0x1F;
+        if (r < 25) {
+            ctx->sid_regs[0][r] = val;
+            ctx->dirty[0][r] = true;
+        }
     }
 }
 
