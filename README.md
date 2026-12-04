@@ -1,10 +1,22 @@
-# Retro Sound Lab (Stereo SID+)
+# Retro Sound Lab
 
-This document is AI generated with little human review.
+This is a fun vibe-coded sound laboratory for retro computer sound
+synthesis with a machine neutral scripting language based on time
+triggers to power low-level bit mashing of simulated retro sound
+chips. If you want to see what songs you could create on an imaginary
+machine with 8 SID chips, you have come to the right place.
+
+Support for loading ".sid" files from https://www.hvsc.c64.org/ has
+been partially implemented and tested. (Tests against .wav output
+hasn't been attempted yet.)
+
+# AI Generated README.md follows
 
 An 8-bit/16-bit retro sound synthesizer written in C (`clang`) and
 **SDL2**, modeled after the **Commodore 64 MOS 6581/8580 SID** chip
-(`$D400`–`$D41C`) with **Stereo extensions** (`$D41D`–`$D420`).
+(`$D400`–`$D41C`) with **Stereo extensions** (`$D41D`–`$D420`) and
+more (you can have even more SID chips than a real machine if
+desired). YM2608 and YM2612 has been experimentally added as well.
 
 It runs **both text-based and graphical at the same time**:
 
@@ -27,7 +39,10 @@ Requires `clang` and `SDL2` (`pkg-config --cflags --libs sdl2`).
 
 ## Classic `POKE` Examples
 
-You can type commands in **either** the terminal `SID>` prompt or the SDL2 window's `CMD>` bar (click it or press `Enter` / `:` / `/` / `Tab`). Addresses accept C64 hex (`$D404`), C hex (`0xD404`), C64 decimal (`54276`), or register offsets (`0`–`32`):
+You can type commands in **either** the terminal `SID>` prompt or the
+SDL2 window's `CMD>` bar (click it or press `Enter` / `:` / `/` /
+`Tab`). Addresses accept C64 hex (`$D404`), C hex (`0xD404`), C64
+decimal (`54276`), or register offsets (`0`–`32`):
 
 ```text
 poke $D418 $0F      # Max master volume (15)
