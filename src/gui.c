@@ -78,20 +78,16 @@ static bool pt_in(int px, int py, int x, int y, int w, int h) {
     return px >= x && px < x + w && py >= y && py < y + h;
 }
 
-/* Piano key layout: 2 octaves C3 (MIDI 48) .. B4 (MIDI 71) */
-static const int white_semis[7] = {0, 2, 4, 5, 7, 9, 11};
-static const int black_semis[7] = {1, 3, -1, 6, 8, 10, -1};
-
-static void trigger_piano_note(CliContext *cli, int voice, int midi, bool gate_on) {
-    SDL_LockMutex(cli->lock);
-    if (gate_on) {
-        double hz = 440.0 * pow(2.0, (midi - 69) / 12.0);
-        rack_set_voice_freq_hz(cli->rack, voice, hz);
-        rack_set_voice_gate(cli->rack, voice, true);
+static void cmd_log_push(GuiState *gui, const char *msg) {
+    if (!msg || !msg[0]) return;
+    if (gui->cmd_log_count < 5) {
+        snprintf(gui->cmd_log[gui->cmd_log_count++], 120, "%s", msg);
     } else {
-        rack_set_voice_gate(cli->rack, voice, false);
+        for (int i = 0; i < 4; i++) {
+            memcpy(gui->cmd_log[i], gui->cmd_log[i + 1], 120);
+        }
+        snprintf(gui->cmd_log[4], 120, "%s", msg);
     }
-    SDL_UnlockMutex(cli->lock);
 }
 
 static void scrub_to_x(CliContext *cli, int mx) {
@@ -179,70 +175,19 @@ static void browser_activate_entry(GuiState *gui, CliContext *cli, int idx) {
         char cmd[800], reply[200];
         snprintf(cmd, sizeof(cmd), "load %s", full);
         cli_execute(cli, cmd, reply, sizeof(reply));
+        cmd_log_push(gui, reply);
         snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", reply);
         gui->load_dialog_open = false;
     }
 }
 
-static int piano_hit_test(int mx, int my) {
-    const int px = 16, py = 646, pw = 1008, ph = 84;
-    if (!pt_in(mx, my, px, py, pw, ph)) return -1;
-
-    int num_white = 14;
-    int ww = pw / num_white;
-    int bw = (ww * 6) / 10;
-    int bh = (ph * 6) / 10;
-
-    if (my < py + bh) {
-        for (int i = 0; i < num_white - 1; i++) {
-            int oct = i / 7;
-            int step = i % 7;
-            if (black_semis[step] >= 0) {
-                int bx = px + (i + 1) * ww - bw / 2;
-                if (pt_in(mx, my, bx, py, bw, bh)) {
-                    return 48 + oct * 12 + black_semis[step];
-                }
-            }
-        }
-    }
-
-    int wi = (mx - px) / ww;
-    if (wi >= 0 && wi < num_white) {
-        int oct = wi / 7;
-        int step = wi % 7;
-        return 48 + oct * 12 + white_semis[step];
-    }
-    return -1;
-}
-
-static int key_to_midi(SDL_Keycode sym) {
-    switch (sym) {
-        case SDLK_z: return 48; case SDLK_s: return 49;
-        case SDLK_x: return 50; case SDLK_d: return 51;
-        case SDLK_c: return 52;
-        case SDLK_v: return 53; case SDLK_g: return 54;
-        case SDLK_b: return 55; case SDLK_h: return 56;
-        case SDLK_n: return 57; case SDLK_j: return 58;
-        case SDLK_m: return 59;
-        case SDLK_q: return 60; case SDLK_2: return 61;
-        case SDLK_w: return 62; case SDLK_3: return 63;
-        case SDLK_e: return 64;
-        case SDLK_r: return 65; case SDLK_5: return 66;
-        case SDLK_t: return 67; case SDLK_6: return 68;
-        case SDLK_y: return 69; case SDLK_7: return 70;
-        case SDLK_u: return 71;
-        default: return -1;
-    }
-}
-
 bool gui_init(GuiState *gui) {
     memset(gui, 0, sizeof(*gui));
-    gui->active_piano_midi = -1;
-    gui->mouse_piano_midi = -1;
     gui->active_voice = 0;
     gui->voice_bank = 0;
+    cmd_log_push(gui, "Retro Sound Lab CMD console ready. Type 'help', 'poke $D404 $21', or 'load <file>'.");
     snprintf(gui->status_msg, sizeof(gui->status_msg),
-             "Ready! Keys (Z-M/Q-U), click CHIPS to switch SID/YM2612/YM2608, or type commands.");
+             "Ready! Click LOAD... to open *.rslab/*.sid, or click CMD> below to type commands.");
 
     gui->window = SDL_CreateWindow(
         "Retro Sound Lab - Multi-Chip Rack (SID / YM2612 / YM2608)",
@@ -387,8 +332,11 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 if (len > 0) gui->cmd_input[len - 1] = '\0';
             } else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
                 if (gui->cmd_input[0]) {
-                    char reply[200];
+                    char echo[220], reply[200];
+                    snprintf(echo, sizeof(echo), "> %s", gui->cmd_input);
+                    cmd_log_push(gui, echo);
                     bool cont = cli_execute(cli, gui->cmd_input, reply, sizeof(reply));
+                    cmd_log_push(gui, reply);
                     snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", reply);
                     gui->cmd_input[0] = '\0';
                     if (!cont) return false;
@@ -420,20 +368,6 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (sym == SDLK_F1) { gui->active_voice = gui->voice_bank * 3 + 0; return true; }
         if (sym == SDLK_F2) { gui->active_voice = gui->voice_bank * 3 + 1; return true; }
         if (sym == SDLK_F3) { gui->active_voice = gui->voice_bank * 3 + 2; return true; }
-
-        int midi = key_to_midi(sym);
-        if (midi >= 0) {
-            gui->active_piano_midi = midi;
-            trigger_piano_note(cli, gui->active_voice, midi, true);
-        }
-    }
-
-    if (ev->type == SDL_KEYUP && !gui->cmd_focused) {
-        int midi = key_to_midi(ev->key.keysym.sym);
-        if (midi >= 0 && midi == gui->active_piano_midi) {
-            trigger_piano_note(cli, gui->active_voice, midi, false);
-            gui->active_piano_midi = -1;
-        }
     }
 
     if (ev->type == SDL_MOUSEMOTION && gui->scrubbing) {
@@ -444,7 +378,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
     if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
         int mx = ev->button.x, my = ev->button.y;
 
-        gui->cmd_focused = pt_in(mx, my, 16, 740, 1008, 24);
+        gui->cmd_focused = pt_in(mx, my, 16, 646, 1008, 120);
 
         /* Scrubber bar */
         if (pt_in(mx, my, 370, 42, 480, 26)) {
@@ -453,31 +387,15 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        /* Rack / Chip cycle button */
-        if (pt_in(mx, my, 290, 8, 150, 24)) {
-            cycle_rack_preset(gui, cli);
-            return true;
-        }
-
-        /* Stereo button */
-        if (pt_in(mx, my, 448, 8, 115, 24)) {
-            SDL_LockMutex(cli->lock);
-            bool next = !cli->rack->stereo;
-            rack_set_stereo(cli->rack, next);
-            SDL_UnlockMutex(cli->lock);
-            snprintf(gui->status_msg, sizeof(gui->status_msg), "Stereo: %s", next ? "ON" : "OFF");
-            return true;
-        }
-
-        /* Load... dialog button */
-        if (pt_in(mx, my, 571, 8, 94, 24)) {
+        /* 1. Load... dialog button */
+        if (pt_in(mx, my, 156, 8, 86, 24)) {
             gui->load_dialog_open = true;
             browser_scan_dir(gui, gui->browser_dir[0] ? gui->browser_dir : ".");
             return true;
         }
 
-        /* Play / Pause button */
-        if (pt_in(mx, my, 673, 8, 92, 24)) {
+        /* 2. Play / Pause button */
+        if (pt_in(mx, my, 250, 8, 86, 24)) {
             SDL_LockMutex(cli->lock);
             if (!cli->script->loaded) {
                 script_start_demo_for_rack(cli->script, cli->rack);
@@ -494,8 +412,24 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        /* Reset button */
-        if (pt_in(mx, my, 773, 8, 68, 24)) {
+        /* 3. Rack / Chip cycle button */
+        if (pt_in(mx, my, 344, 8, 150, 24)) {
+            cycle_rack_preset(gui, cli);
+            return true;
+        }
+
+        /* 4. Stereo button */
+        if (pt_in(mx, my, 502, 8, 115, 24)) {
+            SDL_LockMutex(cli->lock);
+            bool next = !cli->rack->stereo;
+            rack_set_stereo(cli->rack, next);
+            SDL_UnlockMutex(cli->lock);
+            snprintf(gui->status_msg, sizeof(gui->status_msg), "Stereo: %s", next ? "ON" : "OFF");
+            return true;
+        }
+
+        /* 5. Reset button */
+        if (pt_in(mx, my, 625, 8, 68, 24)) {
             SDL_LockMutex(cli->lock);
             cli->script->running = false;
             rack_reset(cli->rack);
@@ -653,20 +587,10 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             SDL_UnlockMutex(cli->lock);
         }
 
-        int midi = piano_hit_test(mx, my);
-        if (midi >= 0) {
-            gui->mouse_piano_midi = midi;
-            trigger_piano_note(cli, gui->active_voice, midi, true);
-            return true;
-        }
     }
 
     if (ev->type == SDL_MOUSEBUTTONUP && ev->button.button == SDL_BUTTON_LEFT) {
         gui->scrubbing = false;
-        if (gui->mouse_piano_midi >= 0) {
-            trigger_piano_note(cli, gui->active_voice, gui->mouse_piano_midi, false);
-            gui->mouse_piano_midi = -1;
-        }
     }
 
     return true;
@@ -704,33 +628,33 @@ void gui_render(GuiState *gui, CliContext *cli) {
     draw_rect(r, 0, 38, WIN_W, 1, C_BORDER);
     draw_text(r, 16, 12, "RETRO SOUND LAB", C_CYAN, 1);
 
-    /* Rack / Chip button */
+    /* 1. Load... button */
+    fill_rect(r, 156, 8, 86, 24, C_ACCENT);
+    draw_rect(r, 156, 8, 86, 24, C_BORDER);
+    draw_text(r, 169, 16, "LOAD...", C_TEXT, 1);
+
+    /* 2. Play / Pause button */
+    fill_rect(r, 250, 8, 86, 24, doc_running ? (Color){120, 35, 95, 255} : (Color){24, 95, 55, 255});
+    draw_rect(r, 250, 8, 86, 24, doc_running ? C_MAGENTA : C_GREEN);
+    draw_text(r, 267, 16, doc_running ? "PAUSE" : "PLAY", C_TEXT, 1);
+
+    /* 3. Rack / Chip button */
     char rbuf[32];
     snprintf(rbuf, sizeof(rbuf), "%dx %s (%dCH)",
              snap.num_chips, chip_type_name(snap.chips[0].type), total_v);
-    fill_rect(r, 290, 8, 150, 24, C_ACCENT);
-    draw_rect(r, 290, 8, 150, 24, C_CYAN);
-    draw_text(r, 300, 16, rbuf, C_TEXT, 1);
+    fill_rect(r, 344, 8, 150, 24, C_ACCENT);
+    draw_rect(r, 344, 8, 150, 24, C_CYAN);
+    draw_text(r, 354, 16, rbuf, C_TEXT, 1);
 
-    /* Stereo button */
-    fill_rect(r, 448, 8, 115, 24, stereo ? (Color){24, 95, 55, 255} : (Color){105, 75, 20, 255});
-    draw_rect(r, 448, 8, 115, 24, stereo ? C_GREEN : C_AMBER);
-    draw_text(r, 458, 16, stereo ? "STEREO: ON" : "STEREO: OFF", C_TEXT, 1);
+    /* 4. Stereo button */
+    fill_rect(r, 502, 8, 115, 24, stereo ? (Color){24, 95, 55, 255} : (Color){105, 75, 20, 255});
+    draw_rect(r, 502, 8, 115, 24, stereo ? C_GREEN : C_AMBER);
+    draw_text(r, 512, 16, stereo ? "STEREO: ON" : "STEREO: OFF", C_TEXT, 1);
 
-    /* Load... button */
-    fill_rect(r, 571, 8, 94, 24, C_ACCENT);
-    draw_rect(r, 571, 8, 94, 24, C_BORDER);
-    draw_text(r, 588, 16, "LOAD...", C_TEXT, 1);
-
-    /* Play / Pause button */
-    fill_rect(r, 673, 8, 92, 24, doc_running ? (Color){120, 35, 95, 255} : (Color){24, 95, 55, 255});
-    draw_rect(r, 673, 8, 92, 24, doc_running ? C_MAGENTA : C_GREEN);
-    draw_text(r, 692, 16, doc_running ? "PAUSE" : "PLAY", C_TEXT, 1);
-
-    /* Reset button */
-    fill_rect(r, 773, 8, 68, 24, C_ACCENT);
-    draw_rect(r, 773, 8, 68, 24, C_BORDER);
-    draw_text(r, 787, 16, "RESET", C_TEXT, 1);
+    /* 5. Reset button */
+    fill_rect(r, 625, 8, 68, 24, C_ACCENT);
+    draw_rect(r, 625, 8, 68, 24, C_BORDER);
+    draw_text(r, 639, 16, "RESET", C_TEXT, 1);
 
     /* Volume */
     char vbuf[24];
@@ -1177,42 +1101,23 @@ void gui_render(GuiState *gui, CliContext *cli) {
         }
     }
 
-    /* 7. Interactive Piano Keyboard */
-    const int px = 16, py = 646, pw = 1008, ph = 84;
-    int num_white = 14;
-    int ww = pw / num_white;
-    int bw = (ww * 6) / 10;
-    int bh = (ph * 6) / 10;
-    int held_midi = (gui->mouse_piano_midi >= 0) ? gui->mouse_piano_midi : gui->active_piano_midi;
+    /* 7. CMD Console Window (y=646..766, h=120) & Status */
+    fill_rect(r, 16, 646, 1008, 120, C_PANEL);
+    draw_rect(r, 16, 646, 1008, 120, gui->cmd_focused ? C_CYAN : C_BORDER);
+    draw_text(r, 24, 653, "CMD CONSOLE  [Click or press Enter / Tab to type]", C_DIM, 1);
 
-    for (int i = 0; i < num_white; i++) {
-        int oct = i / 7;
-        int step = i % 7;
-        int midi = 48 + oct * 12 + white_semis[step];
-        bool active = (midi == held_midi);
-        fill_rect(r, px + i * ww, py, ww - 2, ph, active ? C_CYAN : (Color){230, 235, 245, 255});
-        draw_rect(r, px + i * ww, py, ww - 2, ph, C_BG);
-    }
-    for (int i = 0; i < num_white - 1; i++) {
-        int oct = i / 7;
-        int step = i % 7;
-        if (black_semis[step] >= 0) {
-            int midi = 48 + oct * 12 + black_semis[step];
-            bool active = (midi == held_midi);
-            int bx = px + (i + 1) * ww - bw / 2;
-            fill_rect(r, bx, py, bw, bh, active ? C_MAGENTA : (Color){24, 26, 42, 255});
-            draw_rect(r, bx, py, bw, bh, C_BORDER);
-        }
+    for (int i = 0; i < gui->cmd_log_count && i < 5; i++) {
+        Color lc = (gui->cmd_log[i][0] == '>') ? C_CYAN : C_TEXT;
+        draw_text(r, 24, 670 + i * 14, gui->cmd_log[i], lc, 1);
     }
 
-    /* 8. Command Bar & Status */
-    fill_rect(r, 16, 740, 1008, 24, C_PANEL);
-    draw_rect(r, 16, 740, 1008, 24, gui->cmd_focused ? C_CYAN : C_BORDER);
+    fill_rect(r, 20, 740, 1000, 22, C_BG);
+    draw_rect(r, 20, 740, 1000, 22, gui->cmd_focused ? C_CYAN : C_BORDER);
     char cmd_disp[220];
     snprintf(cmd_disp, sizeof(cmd_disp), "CMD> %s%s", gui->cmd_input, gui->cmd_focused ? "_" : "");
-    draw_text(r, 24, 748, cmd_disp, gui->cmd_focused ? C_TEXT : C_DIM, 1);
+    draw_text(r, 26, 747, cmd_disp, gui->cmd_focused ? C_TEXT : C_DIM, 1);
 
-    draw_text(r, 16, 772, gui->status_msg, C_AMBER, 1);
+    draw_text(r, 16, 774, gui->status_msg, C_AMBER, 1);
 
     /* 9. Modal File Load Dialog (*.rslab, *.sid) */
     if (gui->load_dialog_open) {

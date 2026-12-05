@@ -14,12 +14,12 @@ typedef struct {
     bool cmd_focused;
     char cmd_input[200];
     int  cmd_cursor;
+    char cmd_log[5][120];
+    int  cmd_log_count;
     char status_msg[200];
 
-    /* Piano state */
-    int  active_piano_midi; /* -1 if none */
-    int  mouse_piano_midi;  /* -1 if none */
-    int  active_voice;      /* 0..23 for keyboard playing */
+    /* Active voice for UI */
+    int  active_voice;      /* 0..23 */
     int  voice_bank;        /* 0..N (shows voices bank*3 .. bank*3+2) */
 
     /* Spectrum analyzer smoothing */
