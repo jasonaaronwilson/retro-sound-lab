@@ -1,6 +1,7 @@
 #ifndef CPU6502_H
 #define CPU6502_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -21,5 +22,15 @@ void cpu6502_reset(Cpu6502 *cpu);
 
 /* Execute JSR to `addr` until matching RTS (or max_cycles reached) */
 void cpu6502_jsr(Cpu6502 *cpu, uint16_t addr, uint64_t max_cycles);
+
+/* Two-pass 6502 disassembler for PSID/RSID byte buffers */
+typedef struct {
+    char **lines;
+    int    count;
+    int    cap;
+} DisasmListing;
+
+bool cpu6502_disasm_sid(const uint8_t *sid_bytes, size_t sid_len, DisasmListing *out);
+void cpu6502_disasm_free(DisasmListing *out);
 
 #endif /* CPU6502_H */

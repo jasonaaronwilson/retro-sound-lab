@@ -508,9 +508,15 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
             return true;
         }
 
+        uint8_t *raw_bytes = NULL;
+        size_t raw_len = 0;
+        fileio_read_bytes(argv[1], &raw_bytes, &raw_len);
+
         SDL_LockMutex(ctx->lock);
         script_stop_demo(ctx->script, ctx->rack);
         script_init(ctx->script);
+        ctx->script->sid_raw = raw_bytes;
+        ctx->script->sid_raw_len = raw_len;
         snprintf(ctx->script->filename, sizeof(ctx->script->filename), "%s", argv[1]);
         snprintf(ctx->script->title, sizeof(ctx->script->title), "%s", info.name[0] ? info.name : argv[1]);
         bool ok = script_parse_text(ctx->script, ctx->rack, rslab_txt, err, sizeof(err));

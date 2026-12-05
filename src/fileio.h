@@ -3,6 +3,7 @@
 
 #include "rack.h"
 #include "script.h"
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -56,5 +57,8 @@ bool sidfile_export_wav(
     char *err_buf,
     int err_len
 );
+
+/* Read raw file bytes into a malloc'd buffer */
+bool fileio_read_bytes(const char *path, uint8_t **out_buf, size_t *out_len);
 
 #endif /* FILEIO_H */

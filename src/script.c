@@ -7,6 +7,7 @@
 #include <math.h>
 
 void script_init(SoundScript *sc) {
+    free(sc->sid_raw);
     memset(sc, 0, sizeof(*sc));
     sc->bpm = 120.0;
 }

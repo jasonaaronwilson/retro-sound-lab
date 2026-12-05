@@ -652,3 +652,31 @@ bool sidfile_export_wav(
     free(sc_copy);
     return true;
 }
+
+bool fileio_read_bytes(const char *path, uint8_t **out_buf, size_t *out_len) {
+    *out_buf = NULL;
+    *out_len = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 1048576) {
+        fclose(f);
+        return false;
+    }
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        return false;
+    }
+    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+        free(buf);
+        fclose(f);
+        return false;
+    }
+    fclose(f);
+    *out_buf = buf;
+    *out_len = (size_t)sz;
+    return true;
+}

@@ -3,6 +3,7 @@
 
 #include "rack.h"
 #include "cli.h"
+#include "cpu6502.h"
 #include <SDL2/SDL.h>
 #include <stdbool.h>
 
@@ -48,6 +49,11 @@ typedef struct {
     int  export_format;     /* 0=.sid, 1=.wav */
     char save_dir[512];
     char save_filename[128];
+
+    /* Modal 6502 disassembly dialog */
+    bool          dis_dialog_open;
+    int           dis_scroll;
+    DisasmListing dis_listing;
 } GuiState;
 
 bool gui_init(GuiState *gui);

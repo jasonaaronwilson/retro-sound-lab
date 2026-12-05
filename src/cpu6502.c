@@ -1,4 +1,7 @@
 #include "cpu6502.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 
 #define FLAG_C 0x01
@@ -391,4 +394,258 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
             default:   return;
         }
     }
+}
+
+/* ---- Two-Pass 6502 Disassembler ---- */
+typedef enum {
+    AM_IMP = 0, AM_ACC, AM_IMM, AM_ZP, AM_ZPX, AM_ZPY,
+    AM_REL, AM_ABS, AM_ABSX, AM_ABSY, AM_IND, AM_IZX, AM_IZY, AM_UNK
+} DisAddrMode;
+
+typedef struct {
+    const char *mnem;
+    DisAddrMode mode;
+} DisOp;
+
+static const DisOp dis_ops[256] = {
+    [0x00]={"BRK",AM_IMP}, [0x01]={"ORA",AM_IZX}, [0x03]={"SLO",AM_IZX}, [0x04]={"NOP",AM_ZP},
+    [0x05]={"ORA",AM_ZP},  [0x06]={"ASL",AM_ZP},  [0x07]={"SLO",AM_ZP},  [0x08]={"PHP",AM_IMP},
+    [0x09]={"ORA",AM_IMM}, [0x0A]={"ASL",AM_ACC}, [0x0B]={"ANC",AM_IMM}, [0x0C]={"NOP",AM_ABS},
+    [0x0D]={"ORA",AM_ABS}, [0x0E]={"ASL",AM_ABS}, [0x0F]={"SLO",AM_ABS},
+    [0x10]={"BPL",AM_REL}, [0x11]={"ORA",AM_IZY}, [0x13]={"SLO",AM_IZY}, [0x14]={"NOP",AM_ZPX},
+    [0x15]={"ORA",AM_ZPX}, [0x16]={"ASL",AM_ZPX}, [0x17]={"SLO",AM_ZPX}, [0x18]={"CLC",AM_IMP},
+    [0x19]={"ORA",AM_ABSY},[0x1A]={"NOP",AM_IMP}, [0x1B]={"SLO",AM_ABSY},[0x1C]={"NOP",AM_ABSX},
+    [0x1D]={"ORA",AM_ABSX},[0x1E]={"ASL",AM_ABSX},[0x1F]={"SLO",AM_ABSX},
+    [0x20]={"JSR",AM_ABS}, [0x21]={"AND",AM_IZX}, [0x24]={"BIT",AM_ZP},  [0x25]={"AND",AM_ZP},
+    [0x26]={"ROL",AM_ZP},  [0x28]={"PLP",AM_IMP}, [0x29]={"AND",AM_IMM}, [0x2A]={"ROL",AM_ACC},
+    [0x2B]={"ANC",AM_IMM}, [0x2C]={"BIT",AM_ABS}, [0x2D]={"AND",AM_ABS}, [0x2E]={"ROL",AM_ABS},
+    [0x30]={"BMI",AM_REL}, [0x31]={"AND",AM_IZY}, [0x34]={"NOP",AM_ZPX}, [0x35]={"AND",AM_ZPX},
+    [0x36]={"ROL",AM_ZPX}, [0x38]={"SEC",AM_IMP}, [0x39]={"AND",AM_ABSY},[0x3A]={"NOP",AM_IMP},
+    [0x3C]={"NOP",AM_ABSX},[0x3D]={"AND",AM_ABSX},[0x3E]={"ROL",AM_ABSX},
+    [0x40]={"RTI",AM_IMP}, [0x41]={"EOR",AM_IZX}, [0x43]={"SRE",AM_IZX}, [0x44]={"NOP",AM_ZP},
+    [0x45]={"EOR",AM_ZP},  [0x46]={"LSR",AM_ZP},  [0x47]={"SRE",AM_ZP},  [0x48]={"PHA",AM_IMP},
+    [0x49]={"EOR",AM_IMM}, [0x4A]={"LSR",AM_ACC}, [0x4B]={"ALR",AM_IMM}, [0x4C]={"JMP",AM_ABS},
+    [0x4D]={"EOR",AM_ABS}, [0x4E]={"LSR",AM_ABS}, [0x4F]={"SRE",AM_ABS},
+    [0x50]={"BVC",AM_REL}, [0x51]={"EOR",AM_IZY}, [0x53]={"SRE",AM_IZY}, [0x54]={"NOP",AM_ZPX},
+    [0x55]={"EOR",AM_ZPX}, [0x56]={"LSR",AM_ZPX}, [0x57]={"SRE",AM_ZPX}, [0x58]={"CLI",AM_IMP},
+    [0x59]={"EOR",AM_ABSY},[0x5A]={"NOP",AM_IMP}, [0x5B]={"SRE",AM_ABSY},[0x5C]={"NOP",AM_ABSX},
+    [0x5D]={"EOR",AM_ABSX},[0x5E]={"LSR",AM_ABSX},[0x5F]={"SRE",AM_ABSX},
+    [0x60]={"RTS",AM_IMP}, [0x61]={"ADC",AM_IZX}, [0x64]={"NOP",AM_ZP},  [0x65]={"ADC",AM_ZP},
+    [0x66]={"ROR",AM_ZP},  [0x68]={"PLA",AM_IMP}, [0x69]={"ADC",AM_IMM}, [0x6A]={"ROR",AM_ACC},
+    [0x6B]={"ARR",AM_IMM}, [0x6C]={"JMP",AM_IND}, [0x6D]={"ADC",AM_ABS}, [0x6E]={"ROR",AM_ABS},
+    [0x70]={"BVS",AM_REL}, [0x71]={"ADC",AM_IZY}, [0x74]={"NOP",AM_ZPX}, [0x75]={"ADC",AM_ZPX},
+    [0x76]={"ROR",AM_ZPX}, [0x78]={"SEI",AM_IMP}, [0x79]={"ADC",AM_ABSY},[0x7A]={"NOP",AM_IMP},
+    [0x7C]={"NOP",AM_ABSX},[0x7D]={"ADC",AM_ABSX},[0x7E]={"ROR",AM_ABSX},
+    [0x80]={"NOP",AM_IMM}, [0x81]={"STA",AM_IZX}, [0x82]={"NOP",AM_IMM}, [0x83]={"SAX",AM_IZX},
+    [0x84]={"STY",AM_ZP},  [0x85]={"STA",AM_ZP},  [0x86]={"STX",AM_ZP},  [0x87]={"SAX",AM_ZP},
+    [0x88]={"DEY",AM_IMP}, [0x89]={"NOP",AM_IMM}, [0x8A]={"TXA",AM_IMP}, [0x8C]={"STY",AM_ABS},
+    [0x8D]={"STA",AM_ABS}, [0x8E]={"STX",AM_ABS}, [0x8F]={"SAX",AM_ABS},
+    [0x90]={"BCC",AM_REL}, [0x91]={"STA",AM_IZY}, [0x94]={"STY",AM_ZPX}, [0x95]={"STA",AM_ZPX},
+    [0x96]={"STX",AM_ZPY}, [0x97]={"SAX",AM_ZPY}, [0x98]={"TYA",AM_IMP}, [0x99]={"STA",AM_ABSY},
+    [0x9A]={"TXS",AM_IMP}, [0x9D]={"STA",AM_ABSX},
+    [0xA0]={"LDY",AM_IMM}, [0xA1]={"LDA",AM_IZX}, [0xA2]={"LDX",AM_IMM}, [0xA3]={"LAX",AM_IZX},
+    [0xA4]={"LDY",AM_ZP},  [0xA5]={"LDA",AM_ZP},  [0xA6]={"LDX",AM_ZP},  [0xA7]={"LAX",AM_ZP},
+    [0xA8]={"TAY",AM_IMP}, [0xA9]={"LDA",AM_IMM}, [0xAA]={"TAX",AM_IMP}, [0xAC]={"LDY",AM_ABS},
+    [0xAD]={"LDA",AM_ABS}, [0xAE]={"LDX",AM_ABS}, [0xAF]={"LAX",AM_ABS},
+    [0xB0]={"BCS",AM_REL}, [0xB1]={"LDA",AM_IZY}, [0xB3]={"LAX",AM_IZY}, [0xB4]={"LDY",AM_ZPX},
+    [0xB5]={"LDA",AM_ZPX}, [0xB6]={"LDX",AM_ZPY}, [0xB7]={"LAX",AM_ZPY}, [0xB8]={"CLV",AM_IMP},
+    [0xB9]={"LDA",AM_ABSY},[0xBA]={"TSX",AM_IMP}, [0xBC]={"LDY",AM_ABSX},[0xBD]={"LDA",AM_ABSX},
+    [0xBE]={"LDX",AM_ABSY},[0xBF]={"LAX",AM_ABSY},
+    [0xC0]={"CPY",AM_IMM}, [0xC1]={"CMP",AM_IZX}, [0xC2]={"NOP",AM_IMM}, [0xC3]={"DCP",AM_IZX},
+    [0xC4]={"CPY",AM_ZP},  [0xC5]={"CMP",AM_ZP},  [0xC6]={"DEC",AM_ZP},  [0xC7]={"DCP",AM_ZP},
+    [0xC8]={"INY",AM_IMP}, [0xC9]={"CMP",AM_IMM}, [0xCA]={"DEX",AM_IMP}, [0xCB]={"AXS",AM_IMM},
+    [0xCC]={"CPY",AM_ABS}, [0xCD]={"CMP",AM_ABS}, [0xCE]={"DEC",AM_ABS}, [0xCF]={"DCP",AM_ABS},
+    [0xD0]={"BNE",AM_REL}, [0xD1]={"CMP",AM_IZY}, [0xD3]={"DCP",AM_IZY}, [0xD4]={"NOP",AM_ZPX},
+    [0xD5]={"CMP",AM_ZPX}, [0xD6]={"DEC",AM_ZPX}, [0xD7]={"DCP",AM_ZPX}, [0xD8]={"CLD",AM_IMP},
+    [0xD9]={"CMP",AM_ABSY},[0xDA]={"NOP",AM_IMP}, [0xDB]={"DCP",AM_ABSY},[0xDC]={"NOP",AM_ABSX},
+    [0xDD]={"CMP",AM_ABSX},[0xDE]={"DEC",AM_ABSX},[0xDF]={"DCP",AM_ABSX},
+    [0xE0]={"CPX",AM_IMM}, [0xE1]={"SBC",AM_IZX}, [0xE2]={"NOP",AM_IMM}, [0xE3]={"ISC",AM_IZX},
+    [0xE4]={"CPX",AM_ZP},  [0xE5]={"SBC",AM_ZP},  [0xE6]={"INC",AM_ZP},  [0xE7]={"ISC",AM_ZP},
+    [0xE8]={"INX",AM_IMP}, [0xE9]={"SBC",AM_IMM}, [0xEA]={"NOP",AM_IMP}, [0xEB]={"SBC",AM_IMM},
+    [0xEC]={"CPX",AM_ABS}, [0xED]={"SBC",AM_ABS}, [0xEE]={"INC",AM_ABS}, [0xEF]={"ISC",AM_ABS},
+    [0xF0]={"BEQ",AM_REL}, [0xF1]={"SBC",AM_IZY}, [0xF3]={"ISC",AM_IZY}, [0xF4]={"NOP",AM_ZPX},
+    [0xF5]={"SBC",AM_ZPX}, [0xF6]={"INC",AM_ZPX}, [0xF7]={"ISC",AM_ZPX}, [0xF8]={"SED",AM_IMP},
+    [0xF9]={"SBC",AM_ABSY},[0xFA]={"NOP",AM_IMP}, [0xFB]={"ISC",AM_ABSY},[0xFC]={"NOP",AM_ABSX},
+    [0xFD]={"SBC",AM_ABSX},[0xFE]={"INC",AM_ABSX},[0xFF]={"ISC",AM_ABSX}
+};
+
+static int dis_op_len(DisAddrMode m) {
+    switch (m) {
+        case AM_IMP: case AM_ACC: case AM_UNK: return 1;
+        case AM_IMM: case AM_ZP: case AM_ZPX: case AM_ZPY:
+        case AM_REL: case AM_IZX: case AM_IZY: return 2;
+        case AM_ABS: case AM_ABSX: case AM_ABSY: case AM_IND: return 3;
+    }
+    return 1;
+}
+
+static void dis_add_line(DisasmListing *out, const char *fmt, ...) {
+    if (out->count >= out->cap) {
+        int ncap = out->cap ? out->cap * 2 : 256;
+        char **nl = (char **)realloc(out->lines, (size_t)ncap * sizeof(char *));
+        if (!nl) return;
+        out->lines = nl;
+        out->cap = ncap;
+    }
+    char buf[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    size_t len = strlen(buf) + 1;
+    char *copy = (char *)malloc(len);
+    if (copy) {
+        memcpy(copy, buf, len);
+        out->lines[out->count++] = copy;
+    }
+}
+
+static void format_label(uint16_t addr, uint8_t ltype, char *buf, size_t cap) {
+    if (ltype == 3) snprintf(buf, cap, "init");
+    else if (ltype == 4) snprintf(buf, cap, "play");
+    else if (ltype == 2) snprintf(buf, cap, "sub_%04X", addr);
+    else snprintf(buf, cap, "loc_%04X", addr);
+}
+
+bool cpu6502_disasm_sid(const uint8_t *sid_bytes, size_t sid_len, DisasmListing *out) {
+    memset(out, 0, sizeof(*out));
+    if (!sid_bytes || sid_len < 0x76) return false;
+    if (memcmp(sid_bytes, "PSID", 4) != 0 && memcmp(sid_bytes, "RSID", 4) != 0) return false;
+
+    uint16_t data_off  = (uint16_t)((sid_bytes[0x06] << 8) | sid_bytes[0x07]);
+    uint16_t load_addr = (uint16_t)((sid_bytes[0x08] << 8) | sid_bytes[0x09]);
+    uint16_t init_addr = (uint16_t)((sid_bytes[0x0A] << 8) | sid_bytes[0x0B]);
+    uint16_t play_addr = (uint16_t)((sid_bytes[0x0C] << 8) | sid_bytes[0x0D]);
+    if (data_off >= sid_len) return false;
+
+    const uint8_t *payload = sid_bytes + data_off;
+    size_t plen = sid_len - data_off;
+    if (load_addr == 0) {
+        if (plen < 2) return false;
+        load_addr = (uint16_t)payload[0] | ((uint16_t)payload[1] << 8);
+        payload += 2;
+        plen -= 2;
+    }
+    if (init_addr == 0) init_addr = load_addr;
+    if ((size_t)load_addr + plen > 65536) plen = 65536 - load_addr;
+    uint32_t end_addr = (uint32_t)load_addr + (uint32_t)plen;
+
+    /* Pass 1: Discover branch/jump/subroutine labels */
+    uint8_t *ltype = (uint8_t *)calloc(65536, 1);
+    if (!ltype) return false;
+    if (init_addr >= load_addr && init_addr < end_addr) ltype[init_addr] = 3;
+    if (play_addr != 0 && play_addr != init_addr && play_addr >= load_addr && play_addr < end_addr) {
+        ltype[play_addr] = 4;
+    }
+
+    size_t off = 0;
+    while (off < plen) {
+        uint8_t op = payload[off];
+        DisAddrMode m = dis_ops[op].mnem ? dis_ops[op].mode : AM_UNK;
+        int len = dis_op_len(m);
+        if (off + (size_t)len > plen) len = 1;
+
+        uint16_t pc = (uint16_t)(load_addr + off);
+        if (len == 3 && op == 0x20) { /* JSR */
+            uint16_t tgt = (uint16_t)payload[off + 1] | ((uint16_t)payload[off + 2] << 8);
+            if (tgt >= load_addr && tgt < end_addr && ltype[tgt] < 2) ltype[tgt] = 2;
+        } else if (len == 3 && op == 0x4C) { /* JMP abs */
+            uint16_t tgt = (uint16_t)payload[off + 1] | ((uint16_t)payload[off + 2] << 8);
+            if (tgt >= load_addr && tgt < end_addr && ltype[tgt] == 0) ltype[tgt] = 1;
+        } else if (len == 2 && m == AM_REL) {
+            int8_t rel = (int8_t)payload[off + 1];
+            uint32_t tgt = (uint32_t)pc + 2 + (int32_t)rel;
+            if (tgt >= load_addr && tgt < end_addr && ltype[tgt] == 0) ltype[tgt] = 1;
+        }
+        off += (size_t)len;
+    }
+
+    /* Pass 2: Emit clean labeled assembly */
+    char name[33] = {0}, author[33] = {0};
+    memcpy(name, sid_bytes + 0x16, 32);
+    memcpy(author, sid_bytes + 0x36, 32);
+    dis_add_line(out, "; 6502 Two-Pass Disassembly: %s (%s)", name[0] ? name : "Untitled", author[0] ? author : "Unknown");
+    dis_add_line(out, "; Load: $%04X  Init: $%04X  Play: $%04X  Size: %zu bytes", load_addr, init_addr, play_addr, plen);
+
+    off = 0;
+    while (off < plen) {
+        uint16_t pc = (uint16_t)(load_addr + off);
+        if (ltype[pc] != 0) {
+            char lbl[24];
+            format_label(pc, ltype[pc], lbl, sizeof(lbl));
+            dis_add_line(out, "");
+            dis_add_line(out, "%s:", lbl);
+        }
+
+        uint8_t op = payload[off];
+        const char *mnem = dis_ops[op].mnem;
+        DisAddrMode m = mnem ? dis_ops[op].mode : AM_UNK;
+        int len = dis_op_len(m);
+        if (off + (size_t)len > plen) {
+            mnem = NULL;
+            m = AM_UNK;
+            len = 1;
+        }
+
+        char bytes_str[16];
+        if (len == 1)      snprintf(bytes_str, sizeof(bytes_str), "%02X      ", op);
+        else if (len == 2) snprintf(bytes_str, sizeof(bytes_str), "%02X %02X   ", op, payload[off + 1]);
+        else               snprintf(bytes_str, sizeof(bytes_str), "%02X %02X %02X", op, payload[off + 1], payload[off + 2]);
+
+        char oper[32] = "";
+        if (!mnem) {
+            mnem = ".BYTE";
+            snprintf(oper, sizeof(oper), "$%02X", op);
+        } else {
+            uint8_t b1 = (len >= 2) ? payload[off + 1] : 0;
+            uint16_t w = (len == 3) ? ((uint16_t)b1 | ((uint16_t)payload[off + 2] << 8)) : 0;
+            switch (m) {
+                case AM_IMP:  break;
+                case AM_ACC:  snprintf(oper, sizeof(oper), "A"); break;
+                case AM_IMM:  snprintf(oper, sizeof(oper), "#$%02X", b1); break;
+                case AM_ZP:   snprintf(oper, sizeof(oper), "$%02X", b1); break;
+                case AM_ZPX:  snprintf(oper, sizeof(oper), "$%02X,X", b1); break;
+                case AM_ZPY:  snprintf(oper, sizeof(oper), "$%02X,Y", b1); break;
+                case AM_IZX:  snprintf(oper, sizeof(oper), "($%02X,X)", b1); break;
+                case AM_IZY:  snprintf(oper, sizeof(oper), "($%02X),Y", b1); break;
+                case AM_ABSX: snprintf(oper, sizeof(oper), "$%04X,X", w); break;
+                case AM_ABSY: snprintf(oper, sizeof(oper), "$%04X,Y", w); break;
+                case AM_IND:  snprintf(oper, sizeof(oper), "($%04X)", w); break;
+                case AM_ABS:
+                    if ((op == 0x20 || op == 0x4C) && ltype[w] != 0) {
+                        format_label(w, ltype[w], oper, sizeof(oper));
+                    } else {
+                        snprintf(oper, sizeof(oper), "$%04X", w);
+                    }
+                    break;
+                case AM_REL: {
+                    uint16_t tgt = (uint16_t)((uint32_t)pc + 2 + (int32_t)(int8_t)b1);
+                    if (ltype[tgt] != 0) {
+                        format_label(tgt, ltype[tgt], oper, sizeof(oper));
+                    } else {
+                        snprintf(oper, sizeof(oper), "$%04X", tgt);
+                    }
+                    break;
+                }
+                default: break;
+            }
+        }
+
+        dis_add_line(out, "  $%04X  %s  %-4s %s", pc, bytes_str, mnem, oper);
+        off += (size_t)len;
+    }
+
+    free(ltype);
+    return true;
+}
+
+void cpu6502_disasm_free(DisasmListing *out) {
+    if (!out) return;
+    for (int i = 0; i < out->count; i++) {
+        free(out->lines[i]);
+    }
+    free(out->lines);
+    out->lines = NULL;
+    out->count = 0;
+    out->cap = 0;
 }

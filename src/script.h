@@ -2,6 +2,7 @@
 #define SCRIPT_H
 
 #include "rack.h"
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -92,6 +93,10 @@ typedef struct {
     ScriptBlock blocks[SCRIPT_MAX_BLOCKS];
     char        filename[128];
     char        title[64];
+
+    /* Original .sid bytes when loaded from an HVSC .sid file */
+    uint8_t    *sid_raw;
+    size_t      sid_raw_len;
 } SoundScript;
 
 void script_init(SoundScript *sc);

@@ -298,6 +298,7 @@ bool gui_init(GuiState *gui) {
 }
 
 void gui_destroy(GuiState *gui) {
+    cpu6502_disasm_free(&gui->dis_listing);
     SDL_StopTextInput();
     if (gui->renderer) SDL_DestroyRenderer(gui->renderer);
     if (gui->window) SDL_DestroyWindow(gui->window);
@@ -331,6 +332,51 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         *cli->quit_flag = true;
         SDL_UnlockMutex(cli->lock);
         return false;
+    }
+
+    /* Modal 6502 disassembly dialog */
+    if (gui->dis_dialog_open) {
+        const int dx = 100, dy = 60, dw = 840, dh = 660;
+        const int lh = dh - 96, row_h = 14, vis_rows = lh / row_h;
+        int max_scr = gui->dis_listing.count - vis_rows;
+        if (max_scr < 0) max_scr = 0;
+
+        if (ev->type == SDL_KEYDOWN) {
+            SDL_Keycode sym = ev->key.keysym.sym;
+            if (sym == SDLK_ESCAPE || sym == SDLK_RETURN) {
+                gui->dis_dialog_open = false;
+            } else if (sym == SDLK_UP) {
+                if (gui->dis_scroll > 0) gui->dis_scroll--;
+            } else if (sym == SDLK_DOWN) {
+                if (gui->dis_scroll < max_scr) gui->dis_scroll++;
+            } else if (sym == SDLK_PAGEUP) {
+                gui->dis_scroll -= vis_rows;
+                if (gui->dis_scroll < 0) gui->dis_scroll = 0;
+            } else if (sym == SDLK_PAGEDOWN) {
+                gui->dis_scroll += vis_rows;
+                if (gui->dis_scroll > max_scr) gui->dis_scroll = max_scr;
+            } else if (sym == SDLK_HOME) {
+                gui->dis_scroll = 0;
+            } else if (sym == SDLK_END) {
+                gui->dis_scroll = max_scr;
+            }
+            return true;
+        }
+        if (ev->type == SDL_MOUSEWHEEL) {
+            gui->dis_scroll -= ev->wheel.y * 4;
+            if (gui->dis_scroll < 0) gui->dis_scroll = 0;
+            if (gui->dis_scroll > max_scr) gui->dis_scroll = max_scr;
+            return true;
+        }
+        if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
+            int mx = ev->button.x, my = ev->button.y;
+            if (!pt_in(mx, my, dx, dy, dw, dh) ||
+                pt_in(mx, my, dx + dw - 34, dy + 8, 24, 22) ||
+                pt_in(mx, my, dx + dw - 100, dy + dh - 36, 84, 24)) {
+                gui->dis_dialog_open = false;
+            }
+        }
+        return true;
     }
 
     /* Modal save / export dialog */
@@ -605,6 +651,24 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
+        /* 7. Disassembly (.sid) button */
+        if (pt_in(mx, my, 803, 8, 54, 24)) {
+            SDL_LockMutex(cli->lock);
+            if (cli->script->sid_raw && cli->script->sid_raw_len > 0) {
+                cpu6502_disasm_free(&gui->dis_listing);
+                if (cpu6502_disasm_sid(cli->script->sid_raw, cli->script->sid_raw_len, &gui->dis_listing)) {
+                    gui->dis_scroll = 0;
+                    gui->dis_dialog_open = true;
+                } else {
+                    snprintf(gui->status_msg, sizeof(gui->status_msg), "Failed to disassemble .sid.");
+                }
+            } else {
+                snprintf(gui->status_msg, sizeof(gui->status_msg), "Load a .sid file first to view disassembly.");
+            }
+            SDL_UnlockMutex(cli->lock);
+            return true;
+        }
+
         /* Vol - / + */
         if (pt_in(mx, my, 960, 8, 24, 24)) {
             SDL_LockMutex(cli->lock);
@@ -765,7 +829,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
 
 void gui_render(GuiState *gui, CliContext *cli) {
     SoundRack snap;
-    bool doc_loaded = false, doc_running = false;
+    bool doc_loaded = false, doc_running = false, has_sid = false;
     double doc_elapsed = 0.0, doc_total = 0.0;
     int doc_blocks = 0;
     char doc_name[128] = {0};
@@ -774,6 +838,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
     snap = *cli->rack;
     doc_loaded = cli->script->loaded;
     doc_running = cli->script->running;
+    has_sid = (cli->script->sid_raw != NULL && cli->script->sid_raw_len > 0);
     doc_elapsed = cli->script->elapsed_sec;
     doc_total = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
     doc_blocks = cli->script->num_blocks;
@@ -827,6 +892,11 @@ void gui_render(GuiState *gui, CliContext *cli) {
     fill_rect(r, 709, 8, 86, 24, C_ACCENT);
     draw_rect(r, 709, 8, 86, 24, C_BORDER);
     draw_text(r, 718, 16, "EXPORT...", C_TEXT, 1);
+
+    /* 7. Disassembly (.sid) button */
+    fill_rect(r, 803, 8, 54, 24, has_sid ? C_ACCENT : C_BG);
+    draw_rect(r, 803, 8, 54, 24, has_sid ? C_AMBER : C_BORDER);
+    draw_text(r, 818, 16, "DIS", has_sid ? C_AMBER : C_DIM, 1);
 
     /* Volume */
     char vbuf[24];
@@ -1400,6 +1470,49 @@ void gui_render(GuiState *gui, CliContext *cli) {
         fill_rect(r, dx + dw - 100, dy + dh - 38, 84, 26, C_ACCENT);
         draw_rect(r, dx + dw - 100, dy + dh - 38, 84, 26, C_BORDER);
         draw_text(r, dx + dw - 82, dy + dh - 29, "CANCEL", C_TEXT, 1);
+    }
+
+    /* 11. Modal 6502 Disassembly Dialog */
+    if (gui->dis_dialog_open) {
+        const int dx = 100, dy = 60, dw = 840, dh = 660;
+        const int lx = dx + 16, ly = dy + 44, lw = dw - 32, lh = dh - 96;
+        const int row_h = 14, vis_rows = lh / row_h;
+
+        fill_rect(r, dx, dy, dw, dh, (Color){22, 24, 46, 255});
+        draw_rect(r, dx, dy, dw, dh, C_AMBER);
+        fill_rect(r, dx, dy, dw, 36, C_PANEL);
+        draw_rect(r, dx, dy, dw, 36, C_BORDER);
+
+        char hdr[128];
+        snprintf(hdr, sizeof(hdr), "6502 DISASSEMBLY (2-PASS) - %.44s  [%d/%d]",
+                 doc_name, gui->dis_scroll + 1, gui->dis_listing.count);
+        draw_text(r, dx + 14, dy + 14, hdr, C_AMBER, 1);
+
+        fill_rect(r, dx + dw - 34, dy + 8, 24, 22, C_ACCENT);
+        draw_rect(r, dx + dw - 34, dy + 8, 24, 22, C_BORDER);
+        draw_text(r, dx + dw - 26, dy + 15, "X", C_TEXT, 1);
+
+        fill_rect(r, lx, ly, lw, lh, C_BG);
+        draw_rect(r, lx, ly, lw, lh, C_BORDER);
+
+        for (int row = 0; row < vis_rows; row++) {
+            int idx = gui->dis_scroll + row;
+            if (idx >= gui->dis_listing.count) break;
+            const char *ln = gui->dis_listing.lines[idx];
+            if (!ln || !ln[0]) continue;
+            int ry = ly + 4 + row * row_h;
+
+            Color tc = C_TEXT;
+            if (ln[0] == ';') tc = C_DIM;
+            else if (ln[0] != ' ') tc = C_AMBER; /* label */
+            else if (strstr(ln, "JSR") || strstr(ln, "JMP") || strstr(ln, "RTS")) tc = C_CYAN;
+            draw_text(r, lx + 8, ry, ln, tc, 1);
+        }
+
+        draw_text(r, dx + 16, dy + dh - 28, "Scroll: Wheel / Up / Down / PgUp / PgDn / Home / End", C_DIM, 1);
+        fill_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_ACCENT);
+        draw_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_BORDER);
+        draw_text(r, dx + dw - 78, dy + dh - 28, "CLOSE", C_TEXT, 1);
     }
 
     SDL_RenderPresent(r);
