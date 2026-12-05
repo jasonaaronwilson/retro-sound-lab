@@ -531,6 +531,8 @@ void sid_render_stereo(SidChip *sid, float *out_lr, int num_frames) {
         float dir_l = 0.0f, dir_r = 0.0f;
 
         for (int v = 0; v < 3; v++) {
+            if (sid->voice_muted[v]) continue;
+
             /* 3-OFF mutes voice 3 from direct output unless routed through filter */
             if (v == 2 && (mode_vol & SID_FILT_3OFF) && !(filt_route & (1 << v))) {
                 continue;

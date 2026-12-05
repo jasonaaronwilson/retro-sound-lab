@@ -62,6 +62,7 @@ typedef struct {
 
     uint8_t master_vol;     /* 0..15 */
     bool    stereo;
+    bool    voice_muted[9]; /* Software mixer mute */
 } YmChip;
 
 void ym_init(YmChip *ym, YmModel model, double sample_rate);

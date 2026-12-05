@@ -596,6 +596,14 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             int tv = rack_total_voices(cli->rack);
             if (gv >= tv) { SDL_UnlockMutex(cli->lock); continue; }
 
+            if (pt_in(mx, my, vx + 256, vy + 6, 62, 20)) {
+                bool m = !rack_is_voice_muted(cli->rack, gv);
+                rack_set_voice_muted(cli->rack, gv, m);
+                snprintf(gui->status_msg, sizeof(gui->status_msg), "Voice %d %s", gv + 1, m ? "MUTED" : "UNMUTED");
+                SDL_UnlockMutex(cli->lock);
+                return true;
+            }
+
             if (pt_in(mx, my, vx, vy, 328, 26)) {
                 gui->active_voice = gv;
                 SDL_UnlockMutex(cli->lock);
@@ -891,6 +899,11 @@ void gui_render(GuiState *gui, CliContext *cli) {
                  gv + 1, chip_type_name(cs->type), chip_route_name(cs->route),
                  selected ? "[KBD]" : "");
         draw_text(r, vx + 12, vy + 10, hdr, selected ? C_CYAN : C_TEXT, 1);
+
+        bool muted = rack_is_voice_muted(&snap, gv);
+        fill_rect(r, vx + 256, vy + 6, 62, 20, muted ? (Color){145, 40, 50, 255} : C_BG);
+        draw_rect(r, vx + 256, vy + 6, 62, 20, muted ? C_AMBER : C_BORDER);
+        draw_text(r, vx + 266, vy + 12, muted ? "MUTED" : "MUTE", muted ? C_TEXT : C_DIM, 1);
 
         char freq_str[32];
         snprintf(freq_str, sizeof(freq_str), "%-3s %6.1f Hz", nbuf, hz);

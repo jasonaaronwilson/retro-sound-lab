@@ -68,6 +68,9 @@ typedef struct {
     float scope_r[SID_SCOPE_LEN];
     int   scope_pos;
 
+    /* Software mixer mute (does not affect registers/envelopes/sync) */
+    bool     voice_muted[3];
+
     /* Demo sequencer state */
     bool     demo_playing;
     double   demo_timer;

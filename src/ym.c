@@ -402,11 +402,13 @@ void ym_render_stereo(YmChip *ym, float *out_lr, int num_frames) {
             }
             #undef OP_SIN
 
-            float gl = (ym->fm[ch].pan_lr & 0x80) ? 1.0f : 0.0f;
-            float gr = (ym->fm[ch].pan_lr & 0x40) ? 1.0f : 0.0f;
-            if (!ym->stereo) { gl = 0.7071f; gr = 0.7071f; }
-            l += ch_out * 0.22f * gl;
-            r += ch_out * 0.22f * gr;
+            if (!ym->voice_muted[ch]) {
+                float gl = (ym->fm[ch].pan_lr & 0x80) ? 1.0f : 0.0f;
+                float gr = (ym->fm[ch].pan_lr & 0x40) ? 1.0f : 0.0f;
+                if (!ym->stereo) { gl = 0.7071f; gr = 0.7071f; }
+                l += ch_out * 0.22f * gl;
+                r += ch_out * 0.22f * gr;
+            }
         }
 
         /* 3 SSG channels for YM2608 */
@@ -431,15 +433,17 @@ void ym_render_stereo(YmChip *ym, float *out_lr, int num_frames) {
                 else if (ym->ssg[s].noise_on) sig = nz;
                 else if (ym->ssg[s].tone_on) sig = tone;
 
-                float sv = sig * env * ((float)ym->ssg[s].vol / 15.0f) * 0.14f;
-                float gl = 0.7071f, gr = 0.7071f;
-                if (ym->stereo) {
-                    float pan = (float)ym->ssg[s].pan / 255.0f;
-                    gl = cosf(pan * (float)(M_PI * 0.5));
-                    gr = sinf(pan * (float)(M_PI * 0.5));
+                if (!ym->voice_muted[6 + s]) {
+                    float sv = sig * env * ((float)ym->ssg[s].vol / 15.0f) * 0.14f;
+                    float gl = 0.7071f, gr = 0.7071f;
+                    if (ym->stereo) {
+                        float pan = (float)ym->ssg[s].pan / 255.0f;
+                        gl = cosf(pan * (float)(M_PI * 0.5));
+                        gr = sinf(pan * (float)(M_PI * 0.5));
+                    }
+                    l += sv * gl;
+                    r += sv * gr;
                 }
-                l += sv * gl;
-                r += sv * gr;
             }
         }
 

@@ -212,6 +212,25 @@ void rack_set_voice_pan(SoundRack *rack, int global_v, uint8_t pan) {
     }
 }
 
+void rack_set_voice_muted(SoundRack *rack, int global_v, bool muted) {
+    int c, lv;
+    if (!rack_map_voice(rack, global_v, &c, &lv)) return;
+    if (rack->chips[c].type == CHIP_SID) {
+        if (lv >= 0 && lv < 3) rack->chips[c].sid.voice_muted[lv] = muted;
+    } else {
+        if (lv >= 0 && lv < 9) rack->chips[c].ym.voice_muted[lv] = muted;
+    }
+}
+
+bool rack_is_voice_muted(const SoundRack *rack, int global_v) {
+    int c, lv;
+    if (!rack_map_voice(rack, global_v, &c, &lv)) return false;
+    if (rack->chips[c].type == CHIP_SID) {
+        return (lv >= 0 && lv < 3) ? rack->chips[c].sid.voice_muted[lv] : false;
+    }
+    return (lv >= 0 && lv < 9) ? rack->chips[c].ym.voice_muted[lv] : false;
+}
+
 void rack_render_stereo(SoundRack *rack, float *out_lr, int num_frames) {
     float tmp[2048];
     int chunk = num_frames;
