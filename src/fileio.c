@@ -570,20 +570,21 @@ bool sidfile_import_cycles_to_rslab(
     }
 
     uint8_t fc_lo[2] = {0, 0}, fc_hi[2] = {0, 0};
+    uint8_t prev_reg[2][25];
+    bool prev_valid[2][25];
+    memset(prev_reg, 0, sizeof(prev_reg));
+    memset(prev_valid, 0, sizeof(prev_valid));
+
     int i = 0;
     while (i < cap.count) {
         if (consumed[i]) { i++; continue; }
         uint64_t cyc = cap.events[i].cycle;
-        sb_appendf(&sb, "cycle(%llu) {", (unsigned long long)cyc);
+        StrBuf line = {0};
         int in_blk = 0;
         while (i < cap.count && cap.events[i].cycle == cyc) {
             if (consumed[i]) { i++; continue; }
-            /* Split if approaching SCRIPT_MAX_ASSIGNS_PER_BLOCK */
-            if (in_blk + 3 >= SCRIPT_MAX_ASSIGNS_PER_BLOCK) {
-                sb_appendf(&sb, " }\ncycle(%llu) {", (unsigned long long)cyc);
-                in_blk = 0;
-            }
             const CycleWriteEvent *ev = &cap.events[i];
+            int chip = ev->chip;
             int partner_reg = -1;
             if (ev->reg < 21) {
                 int sub = ev->reg % 7;
@@ -598,7 +599,7 @@ bool sidfile_import_cycles_to_rslab(
             int pair_idx = -1;
             if (partner_reg >= 0) {
                 for (int j = i + 1; j < cap.count && cap.events[j].cycle - cyc <= 10; j++) {
-                    if (consumed[j] || cap.events[j].chip != ev->chip) continue;
+                    if (consumed[j] || cap.events[j].chip != chip) continue;
                     if (cap.events[j].reg == ev->reg) break;
                     if (cap.events[j].reg == partner_reg) {
                         pair_idx = j;
@@ -610,32 +611,62 @@ bool sidfile_import_cycles_to_rslab(
             if (pair_idx >= 0) {
                 consumed[pair_idx] = true;
                 const CycleWriteEvent *ev2 = &cap.events[pair_idx];
+                int r_lo = (ev->reg < ev2->reg) ? ev->reg : ev2->reg;
+                int r_hi = (ev->reg < ev2->reg) ? ev2->reg : ev->reg;
                 uint8_t lo = (ev->reg < ev2->reg) ? ev->val : ev2->val;
                 uint8_t hi = (ev->reg < ev2->reg) ? ev2->val : ev->val;
-                if (ev->reg < 21) {
-                    int vn = ev->chip * 3 + (ev->reg / 7) + 1;
-                    int sub = ev->reg % 7;
-                    if (sub == 0 || sub == 1) {
-                        uint16_t freq = (uint16_t)(((uint16_t)hi << 8) | lo);
-                        sb_appendf(&sb, " v%d.freq = $%04X;", vn, freq);
-                    } else {
-                        uint16_t pw = (uint16_t)(((uint16_t)(hi & 0x0F) << 8) | lo);
-                        sb_appendf(&sb, " v%d.pw = $%04X;", vn, pw);
+
+                bool same = prev_valid[chip][r_lo] && prev_valid[chip][r_hi] &&
+                            prev_reg[chip][r_lo] == lo && prev_reg[chip][r_hi] == hi;
+                if (!same) {
+                    if (in_blk + 1 >= SCRIPT_MAX_ASSIGNS_PER_BLOCK) {
+                        sb_appendf(&sb, "cycle(%llu) {%s }\n", (unsigned long long)cyc, line.data ? line.data : "");
+                        line.len = 0;
+                        if (line.data) line.data[0] = '\0';
+                        in_blk = 0;
                     }
-                } else {
-                    fc_lo[ev->chip] = lo;
-                    fc_hi[ev->chip] = hi;
-                    uint16_t fc = (uint16_t)(((uint16_t)hi << 3) | (lo & 0x07));
-                    sb_appendf(&sb, " filter.cutoff = %u;", fc);
+                    if (ev->reg < 21) {
+                        int vn = chip * 3 + (ev->reg / 7) + 1;
+                        int sub = ev->reg % 7;
+                        if (sub == 0 || sub == 1) {
+                            uint16_t freq = (uint16_t)(((uint16_t)hi << 8) | lo);
+                            sb_appendf(&line, " v%d.freq = $%04X;", vn, freq);
+                        } else {
+                            uint16_t pw = (uint16_t)(((uint16_t)(hi & 0x0F) << 8) | lo);
+                            sb_appendf(&line, " v%d.pw = $%04X;", vn, pw);
+                        }
+                    } else {
+                        fc_lo[chip] = lo;
+                        fc_hi[chip] = hi;
+                        uint16_t fc = (uint16_t)(((uint16_t)hi << 3) | (lo & 0x07));
+                        sb_appendf(&line, " filter.cutoff = %u;", fc);
+                    }
+                    prev_valid[chip][r_lo] = true; prev_reg[chip][r_lo] = lo;
+                    prev_valid[chip][r_hi] = true; prev_reg[chip][r_hi] = hi;
+                    in_blk += 1;
                 }
-                in_blk += 1;
             } else {
-                sb_append_sid_reg_assign(&sb, ev->chip, ev->reg, ev->val, fc_lo, fc_hi);
-                in_blk += (ev->reg == 5 || ev->reg == 6 || ev->reg == 23) ? 2 : (ev->reg == 24 ? 3 : 1);
+                bool same = prev_valid[chip][ev->reg] && prev_reg[chip][ev->reg] == ev->val;
+                if (!same) {
+                    int needed = (ev->reg == 5 || ev->reg == 6 || ev->reg == 23) ? 2 : (ev->reg == 24 ? 3 : 1);
+                    if (in_blk + needed >= SCRIPT_MAX_ASSIGNS_PER_BLOCK) {
+                        sb_appendf(&sb, "cycle(%llu) {%s }\n", (unsigned long long)cyc, line.data ? line.data : "");
+                        line.len = 0;
+                        if (line.data) line.data[0] = '\0';
+                        in_blk = 0;
+                    }
+                    sb_append_sid_reg_assign(&line, chip, ev->reg, ev->val, fc_lo, fc_hi);
+                    prev_valid[chip][ev->reg] = true;
+                    prev_reg[chip][ev->reg] = ev->val;
+                    in_blk += needed;
+                }
             }
             i++;
         }
-        sb_appendf(&sb, " }\n");
+        if (line.len > 0) {
+            sb_appendf(&sb, "cycle(%llu) {%s }\n", (unsigned long long)cyc, line.data);
+        }
+        free(line.data);
     }
 
     free(consumed);
