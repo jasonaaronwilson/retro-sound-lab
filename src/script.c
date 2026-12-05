@@ -9,13 +9,43 @@
 void script_init(SoundScript *sc) {
     free(sc->sid_raw);
     free(sc->sid_stats);
+    free(sc->blocks);
     memset(sc, 0, sizeof(*sc));
     sc->bpm = 120.0;
+    sc->clock_hz = 985248.0;
+}
+
+bool script_clone(SoundScript *dst, const SoundScript *src) {
+    *dst = *src;
+    dst->sid_raw = NULL;
+    dst->sid_raw_len = 0;
+    dst->sid_stats = NULL;
+    dst->blocks = NULL;
+    dst->cap_blocks = 0;
+    if (src->num_blocks > 0 && src->blocks) {
+        dst->blocks = (ScriptBlock *)malloc((size_t)src->num_blocks * sizeof(ScriptBlock));
+        if (!dst->blocks) {
+            dst->num_blocks = 0;
+            return false;
+        }
+        memcpy(dst->blocks, src->blocks, (size_t)src->num_blocks * sizeof(ScriptBlock));
+        dst->cap_blocks = src->num_blocks;
+    }
+    return true;
+}
+
+void script_free_clone(SoundScript *sc) {
+    if (!sc) return;
+    free(sc->blocks);
+    sc->blocks = NULL;
+    sc->num_blocks = 0;
+    sc->cap_blocks = 0;
 }
 
 static double block_time_sec(const SoundScript *sc, const ScriptBlock *blk) {
     double bpm = sc->bpm > 0.0 ? sc->bpm : 120.0;
-    return blk->trig_beats * (60.0 / bpm) + blk->trig_milli / 1000.0;
+    double clk = sc->clock_hz > 0.0 ? sc->clock_hz : 985248.0;
+    return blk->trig_beats * (60.0 / bpm) + blk->trig_milli / 1000.0 + blk->trig_cycles / clk;
 }
 
 void script_reset_playback(SoundScript *sc) {
@@ -177,8 +207,10 @@ static bool lookup_bitfield(const char *name, BitfieldId *out_id, int *out_voice
     if (strcasecmp(name, "filter.route") == 0 || strcasecmp(name, "route") == 0) { *out_id = BF_FILTER_ROUTE; return true; }
     if (strcasecmp(name, "stereo") == 0) { *out_id = BF_STEREO; return true; }
     if (strcasecmp(name, "bpm") == 0) { *out_id = BF_BPM; return true; }
+    if (strcasecmp(name, "clock_hz") == 0) { *out_id = BF_CLOCK_HZ; return true; }
     if (strcasecmp(name, "loop_beats") == 0) { *out_id = BF_LOOP_BEATS; return true; }
     if (strcasecmp(name, "loop_milli") == 0) { *out_id = BF_LOOP_MILLI; return true; }
+    if (strcasecmp(name, "loop_cycles") == 0) { *out_id = BF_LOOP_CYCLES; return true; }
     return false;
 }
 
@@ -521,10 +553,14 @@ static bool parse_assignment(const char **pp, SoundScript *sc, SoundRack *rack, 
 
     if (fid == BF_BPM) {
         if (val > 0 && val <= 400) sc->bpm = (double)val;
+    } else if (fid == BF_CLOCK_HZ) {
+        if (val > 0) sc->clock_hz = (double)val;
     } else if (fid == BF_LOOP_BEATS) {
         sc->loop_beats = (double)val;
     } else if (fid == BF_LOOP_MILLI) {
         sc->loop_milli = (double)val;
+    } else if (fid == BF_LOOP_CYCLES) {
+        sc->loop_cycles = (double)val;
     } else {
         ScriptAssign a = { fid, voice, val, fval, is_hz };
         if (blk) {
@@ -545,27 +581,29 @@ static bool parse_assignment(const char **pp, SoundScript *sc, SoundRack *rack, 
     return true;
 }
 
-static bool parse_time_term(const char **pp, double *out_beats, double *out_milli, char *err_buf, int err_len) {
+static bool parse_time_term(const char **pp, double *out_beats, double *out_milli, double *out_cycles, char *err_buf, int err_len) {
     const char *p = skip_ws_and_comments(*pp);
-    bool is_beat = (strncasecmp(p, "beat", 4) == 0 && (p[4] == '(' || isspace((unsigned char)p[4])));
+    bool is_beat  = (strncasecmp(p, "beat", 4) == 0 && (p[4] == '(' || isspace((unsigned char)p[4])));
     bool is_milli = (strncasecmp(p, "milli", 5) == 0 && (p[5] == '(' || isspace((unsigned char)p[5])));
+    bool is_cycle = (strncasecmp(p, "cycle", 5) == 0 && (p[5] == '(' || isspace((unsigned char)p[5])));
 
-    if (!is_beat && !is_milli) {
-        snprintf(err_buf, err_len, "Expected 'beat(...)' or 'milli(...)'");
+    if (!is_beat && !is_milli && !is_cycle) {
+        snprintf(err_buf, err_len, "Expected 'beat(...)', 'milli(...)', or 'cycle(...)'");
         return false;
     }
 
+    const char *kw = is_beat ? "beat" : (is_milli ? "milli" : "cycle");
     p += is_beat ? 4 : 5;
     p = skip_ws_and_comments(p);
     if (*p != '(') {
-        snprintf(err_buf, err_len, "Expected '(' after %s", is_beat ? "beat" : "milli");
+        snprintf(err_buf, err_len, "Expected '(' after %s", kw);
         return false;
     }
     p++;
     char *end = NULL;
     double param = strtod(p, &end);
     if (end == p) {
-        snprintf(err_buf, err_len, "Expected number inside %s(...)", is_beat ? "beat" : "milli");
+        snprintf(err_buf, err_len, "Expected number inside %s(...)", kw);
         return false;
     }
     p = skip_ws_and_comments(end);
@@ -575,18 +613,20 @@ static bool parse_time_term(const char **pp, double *out_beats, double *out_mill
     }
     p++;
 
-    *out_beats = is_beat ? param : 0.0;
-    *out_milli = is_milli ? param : 0.0;
+    *out_beats  = is_beat  ? param : 0.0;
+    *out_milli  = is_milli ? param : 0.0;
+    *out_cycles = is_cycle ? param : 0.0;
     *pp = p;
     return true;
 }
 
-static bool parse_time_expr(const char **pp, double *out_beats, double *out_milli, char *err_buf, int err_len) {
-    double b = 0.0, m = 0.0;
-    if (!parse_time_term(pp, &b, &m, err_buf, err_len)) return false;
+static bool parse_time_expr(const char **pp, double *out_beats, double *out_milli, double *out_cycles, char *err_buf, int err_len) {
+    double b = 0.0, m = 0.0, c = 0.0;
+    if (!parse_time_term(pp, &b, &m, &c, err_buf, err_len)) return false;
 
     double total_b = b;
     double total_m = m;
+    double total_c = c;
     for (;;) {
         const char *p = skip_ws_and_comments(*pp);
         if (*p != '+' && *p != '-') {
@@ -595,18 +635,21 @@ static bool parse_time_expr(const char **pp, double *out_beats, double *out_mill
         }
         char op = *p++;
         *pp = p;
-        if (!parse_time_term(pp, &b, &m, err_buf, err_len)) return false;
+        if (!parse_time_term(pp, &b, &m, &c, err_buf, err_len)) return false;
         if (op == '+') {
             total_b += b;
             total_m += m;
+            total_c += c;
         } else {
             total_b -= b;
             total_m -= m;
+            total_c -= c;
         }
     }
 
-    *out_beats = total_b;
-    *out_milli = total_m;
+    *out_beats  = total_b;
+    *out_milli  = total_m;
+    *out_cycles = total_c;
     return true;
 }
 
@@ -619,22 +662,30 @@ bool script_parse_text(SoundScript *sc, SoundRack *rack, const char *text, char 
             p = skip_ws_and_comments(p + 5);
         }
 
-        bool is_beat = (strncasecmp(p, "beat", 4) == 0 && (p[4] == '(' || isspace((unsigned char)p[4])));
+        bool is_beat  = (strncasecmp(p, "beat", 4) == 0 && (p[4] == '(' || isspace((unsigned char)p[4])));
         bool is_milli = (strncasecmp(p, "milli", 5) == 0 && (p[5] == '(' || isspace((unsigned char)p[5])));
+        bool is_cycle = (strncasecmp(p, "cycle", 5) == 0 && (p[5] == '(' || isspace((unsigned char)p[5])));
 
-        if (is_beat || is_milli) {
-            double trig_b = 0.0, trig_m = 0.0;
-            if (!parse_time_expr(&p, &trig_b, &trig_m, err_buf, err_len)) return false;
+        if (is_beat || is_milli || is_cycle) {
+            double trig_b = 0.0, trig_m = 0.0, trig_c = 0.0;
+            if (!parse_time_expr(&p, &trig_b, &trig_m, &trig_c, err_buf, err_len)) return false;
 
-            if (sc->num_blocks >= SCRIPT_MAX_BLOCKS) {
-                snprintf(err_buf, err_len, "Too many timed blocks (max %d)", SCRIPT_MAX_BLOCKS);
-                return false;
+            if (sc->num_blocks >= sc->cap_blocks) {
+                int ncap = sc->cap_blocks ? sc->cap_blocks * 2 : 256;
+                ScriptBlock *nb = (ScriptBlock *)realloc(sc->blocks, (size_t)ncap * sizeof(ScriptBlock));
+                if (!nb) {
+                    snprintf(err_buf, err_len, "Out of memory allocating timed blocks");
+                    return false;
+                }
+                sc->blocks = nb;
+                sc->cap_blocks = ncap;
             }
             ScriptBlock *blk = &sc->blocks[sc->num_blocks++];
             memset(blk, 0, sizeof(*blk));
             blk->trig_type = is_every ? TRIG_EVERY : TRIG_AT;
             blk->trig_beats = trig_b;
             blk->trig_milli = trig_m;
+            blk->trig_cycles = trig_c;
             blk->next_fire_sec = block_time_sec(sc, blk);
 
             if (*p == '{') {
@@ -708,9 +759,11 @@ void script_tick(SoundScript *sc, SoundRack *rack, double dt) {
 
     sc->elapsed_sec += dt;
     double bpm = sc->bpm > 0.0 ? sc->bpm : 120.0;
+    double clk = sc->clock_hz > 0.0 ? sc->clock_hz : 985248.0;
     double loop_sec = 0.0;
     if (sc->loop_beats > 0.0) loop_sec += sc->loop_beats * (60.0 / bpm);
     if (sc->loop_milli > 0.0) loop_sec += sc->loop_milli / 1000.0;
+    if (sc->loop_cycles > 0.0) loop_sec += sc->loop_cycles / clk;
 
     if (loop_sec > 0.0 && sc->elapsed_sec >= loop_sec) {
         sc->elapsed_sec -= loop_sec;
@@ -750,21 +803,23 @@ void script_print_fields(void) {
     printf("\n--- SID-C RACK & BITFIELDS ---\n");
     printf("Rack:    chip = SID|YM2612|YM2608;  chips = 2 * SID;\n");
     printf("         chip[0] = SID, LEFT;       chip[1] = SID, RIGHT;\n");
-    printf("Global:  vol (ZERO_VOLUME..MAX_VOLUME), stereo (STEREO_ON, MONO), bpm, loop_beats, loop_milli\n");
+    printf("Global:  vol (ZERO_VOLUME..MAX_VOLUME), stereo (STEREO_ON, MONO), bpm, clock_hz, loop_beats, loop_milli, loop_cycles\n");
     printf("Filter:  filter.mode (LP, BP, HP), filter.cutoff, filter.res, filter.route (SID)\n");
     printf("Voice N: v1..v24 + .freq/.note (C4, A#3), .freq_hz (440Hz), .wave (TRI, SAW, PULSE, NOISE)\n");
     printf("         .gate, .attack, .decay, .sustain, .release, .pan (PAN_LEFT, PAN_CENTER, PAN_RIGHT)\n");
     printf("         .algo (0..7), .fb (0..7) [YM2612/YM2608 FM]\n");
-    printf("Timing:  beat(N) +/- milli(MS) { ... }  |  every beat(N) +/- milli(MS) { ... }\n");
+    printf("Timing:  beat(N) | milli(MS) | cycle(C) { ... }  |  every ... { ... }\n");
     printf("------------------------------\n");
     fflush(stdout);
 }
 
 double script_total_duration_sec(const SoundScript *sc) {
     double bpm = sc->bpm > 0.0 ? sc->bpm : 120.0;
+    double clk = sc->clock_hz > 0.0 ? sc->clock_hz : 985248.0;
     double loop_sec = 0.0;
     if (sc->loop_beats > 0.0) loop_sec += sc->loop_beats * (60.0 / bpm);
     if (sc->loop_milli > 0.0) loop_sec += sc->loop_milli / 1000.0;
+    if (sc->loop_cycles > 0.0) loop_sec += sc->loop_cycles / clk;
     if (loop_sec > 0.0) return loop_sec;
 
     double max_t = 0.0;
@@ -973,8 +1028,10 @@ bool script_save_rslab(const SoundScript *sc, const SoundRack *rack, const char 
     }
 
     if (sc->bpm > 0.0) fprintf(f, "bpm = %.0f;\n", sc->bpm);
+    if (sc->clock_hz > 0.0 && sc->clock_hz != 985248.0) fprintf(f, "clock_hz = %.0f;\n", sc->clock_hz);
     if (sc->loop_beats > 0.0) fprintf(f, "loop_beats = %.0f;\n", sc->loop_beats);
     if (sc->loop_milli > 0.0) fprintf(f, "loop_milli = %.0f;\n", sc->loop_milli);
+    if (sc->loop_cycles > 0.0) fprintf(f, "loop_cycles = %.0f;\n", sc->loop_cycles);
     fprintf(f, "\n");
 
     for (int i = 0; i < sc->setup_count; i++) {
@@ -986,7 +1043,9 @@ bool script_save_rslab(const SoundScript *sc, const SoundRack *rack, const char 
     for (int b = 0; b < sc->num_blocks; b++) {
         const ScriptBlock *blk = &sc->blocks[b];
         if (blk->trig_type == TRIG_EVERY) fprintf(f, "every ");
-        if (blk->trig_beats != 0.0 && blk->trig_milli != 0.0) {
+        if (blk->trig_cycles != 0.0 && blk->trig_beats == 0.0 && blk->trig_milli == 0.0) {
+            fprintf(f, "cycle(%.0f) {", blk->trig_cycles);
+        } else if (blk->trig_beats != 0.0 && blk->trig_milli != 0.0) {
             fprintf(f, "beat(%g) %c milli(%g) {",
                     blk->trig_beats,
                     blk->trig_milli >= 0.0 ? '+' : '-',

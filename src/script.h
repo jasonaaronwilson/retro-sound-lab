@@ -55,8 +55,10 @@ typedef enum {
     BF_FEEDBACK,
     /* Script meta */
     BF_BPM,
+    BF_CLOCK_HZ,
     BF_LOOP_BEATS,
-    BF_LOOP_MILLI
+    BF_LOOP_MILLI,
+    BF_LOOP_CYCLES
 } BitfieldId;
 
 typedef struct {
@@ -68,12 +70,12 @@ typedef struct {
 } ScriptAssign;
 
 #define SCRIPT_MAX_ASSIGNS_PER_BLOCK 64
-#define SCRIPT_MAX_BLOCKS            4096
 
 typedef struct {
     ScriptTrigType trig_type;
     double         trig_beats;      /* beat component of time expression */
     double         trig_milli;      /* millisecond component of time expression */
+    double         trig_cycles;     /* CPU cycle component of time expression */
     double         next_fire_sec;   /* runtime state for EVERY triggers (seconds) */
     bool           fired;           /* runtime state for AT triggers */
     int            num_assigns;
@@ -84,14 +86,17 @@ typedef struct {
     bool        loaded;
     bool        running;
     double      bpm;
+    double      clock_hz;           /* CPU clock for cycle(...) triggers (default 985248 Hz PAL) */
     double      loop_beats;         /* >0 to loop beat timeline */
     double      loop_milli;         /* >0 to loop milli timeline */
+    double      loop_cycles;        /* >0 to loop cycle timeline */
     double      elapsed_sec;
     double      total_sec;          /* total document duration in seconds */
     int         setup_count;
     ScriptAssign setup[64];         /* top-level setup assignments for clean seek */
-    int         num_blocks;
-    ScriptBlock blocks[SCRIPT_MAX_BLOCKS];
+    int          num_blocks;
+    int          cap_blocks;
+    ScriptBlock *blocks;
     char        filename[128];
     char        title[64];
 
@@ -102,6 +107,8 @@ typedef struct {
 } SoundScript;
 
 void script_init(SoundScript *sc);
+bool script_clone(SoundScript *dst, const SoundScript *src);
+void script_free_clone(SoundScript *sc);
 void script_reset_playback(SoundScript *sc);
 double script_total_duration_sec(const SoundScript *sc);
 void script_seek(SoundScript *sc, SoundRack *rack, double target_sec);

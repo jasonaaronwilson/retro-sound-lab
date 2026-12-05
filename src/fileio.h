@@ -37,6 +37,38 @@ bool sidfile_import_to_rslab(
 );
 
 /*
+ * Cycle-exact .sid importer (2-instruction NOP/MOV model):
+ * captures every SID register write at its exact 6502 cycle timestamp and emits
+ * cycle(N) { ... } blocks in .rslab format.
+ */
+bool sidfile_import_cycles_to_rslab(
+    const char *path,
+    int song_num,
+    int seconds,
+    char **out_rslab,
+    SidFileInfo *out_info,
+    Cpu6502Stats *out_stats,
+    char *err_buf,
+    int err_len
+);
+
+/*
+ * Dispatch between cycle-exact (default) and frame-sampled (when
+ * RSLAB_SAMPLE_FRAMES=true) .sid import.
+ */
+bool sidfile_use_sample_frames(void);
+bool sidfile_import_auto_to_rslab(
+    const char *path,
+    int song_num,
+    int seconds,
+    char **out_rslab,
+    SidFileInfo *out_info,
+    Cpu6502Stats *out_stats,
+    char *err_buf,
+    int err_len
+);
+
+/*
  * Export a SoundScript (.rslab) as a standard PSID v2 .sid file (50 Hz PAL).
  */
 bool sidfile_export_from_script(

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdarg.h>
 
 static uint16_t be16(const uint8_t *p) {
@@ -219,17 +220,18 @@ static int emit_pruned_ir(StrBuf *sb, const IrFrame *frames, int num_frames, boo
     return emitted_frames;
 }
 
-bool sidfile_import_to_rslab(
+static bool sidfile_prepare_cpu(
     const char *path,
-    int song_num,
-    int seconds,
-    char **out_rslab,
-    SidFileInfo *out_info,
+    CpuWriteHook hook,
+    void *userdata,
     Cpu6502Stats *out_stats,
+    SidFileInfo *out_info,
+    uint16_t *out_init,
+    uint16_t *out_play,
+    Cpu6502 *cpu,
     char *err_buf,
     int err_len
 ) {
-    *out_rslab = NULL;
     FILE *f = fopen(path, "rb");
     if (!f) {
         snprintf(err_buf, err_len, "Cannot open '%s'", path);
@@ -307,21 +309,45 @@ bool sidfile_import_to_rslab(
     }
     if (init_addr == 0) init_addr = load_addr;
 
-    CaptureCtx cap;
-    memset(&cap, 0, sizeof(cap));
-    cap.second_sid = info.second_sid_addr;
-
-    Cpu6502 cpu;
-    cpu6502_init(&cpu, capture_hook, &cap);
+    cpu6502_init(cpu, hook, userdata);
     if (out_stats) {
         memset(out_stats, 0, sizeof(*out_stats));
-        cpu6502_set_stats(&cpu, out_stats);
+        cpu6502_set_stats(cpu, out_stats);
     }
     if ((size_t)load_addr + plen > 65536) {
         plen = 65536 - load_addr;
     }
-    memcpy(cpu.mem + load_addr, payload, plen);
+    memcpy(cpu->mem + load_addr, payload, plen);
     free(buf);
+
+    *out_info = info;
+    *out_init = init_addr;
+    *out_play = play_addr;
+    return true;
+}
+
+bool sidfile_import_to_rslab(
+    const char *path,
+    int song_num,
+    int seconds,
+    char **out_rslab,
+    SidFileInfo *out_info,
+    Cpu6502Stats *out_stats,
+    char *err_buf,
+    int err_len
+) {
+    *out_rslab = NULL;
+    SidFileInfo info;
+    uint16_t init_addr = 0, play_addr = 0;
+    CaptureCtx cap;
+    memset(&cap, 0, sizeof(cap));
+    Cpu6502 cpu;
+
+    if (!sidfile_prepare_cpu(path, capture_hook, &cap, out_stats, &info,
+                             &init_addr, &play_addr, &cpu, err_buf, err_len)) {
+        return false;
+    }
+    cap.second_sid = info.second_sid_addr;
 
     int song = (song_num > 0) ? song_num : (info.start_song > 0 ? info.start_song : 1);
     if (song > info.songs && info.songs > 0) song = 1;
@@ -389,6 +415,199 @@ bool sidfile_import_to_rslab(
     return sb.data != NULL;
 }
 
+/* ---- Cycle-exact .sid -> .rslab (2-instruction NOP/MOV -> cycle(N) { ... }) ---- */
+typedef struct {
+    uint64_t cycle;
+    uint8_t  chip;
+    uint8_t  reg;
+    uint8_t  val;
+} CycleWriteEvent;
+
+typedef struct {
+    uint16_t         second_sid;
+    const Cpu6502   *cpu;
+    uint64_t         frame_base_cycles;
+    CycleWriteEvent *events;
+    int              count;
+    int              cap;
+    bool             oom;
+} CycleCaptureCtx;
+
+static void cycle_capture_hook(void *userdata, uint16_t addr, uint8_t val) {
+    CycleCaptureCtx *ctx = (CycleCaptureCtx *)userdata;
+    if (ctx->oom) return;
+    int chip = -1, r = -1;
+    if (ctx->second_sid != 0 && addr >= ctx->second_sid && addr <= (uint16_t)(ctx->second_sid + 0x1F)) {
+        chip = 1;
+        r = addr - ctx->second_sid;
+    } else if (addr >= 0xD400 && addr <= 0xD7FF) {
+        chip = 0;
+        r = addr & 0x1F;
+    }
+    if (chip < 0 || r < 0 || r >= 25) return;
+
+    if (ctx->count >= ctx->cap) {
+        int ncap = ctx->cap ? ctx->cap * 2 : 4096;
+        CycleWriteEvent *ne = (CycleWriteEvent *)realloc(ctx->events, (size_t)ncap * sizeof(CycleWriteEvent));
+        if (!ne) {
+            ctx->oom = true;
+            return;
+        }
+        ctx->events = ne;
+        ctx->cap = ncap;
+    }
+    ctx->events[ctx->count++] = (CycleWriteEvent){
+        .cycle = ctx->frame_base_cycles + (uint64_t)ctx->cpu->cycles,
+        .chip  = (uint8_t)chip,
+        .reg   = (uint8_t)r,
+        .val   = val
+    };
+}
+
+static void sb_append_sid_reg_assign(
+    StrBuf *sb, int chip, int reg, uint8_t val,
+    uint8_t fc_lo[2], uint8_t fc_hi[2]
+) {
+    if (reg < 21) {
+        int v = reg / 7;
+        int vn = chip * 3 + v + 1;
+        int sub = reg % 7;
+        switch (sub) {
+            case 0: sb_appendf(sb, " v%d.freq_lo = $%02X;", vn, val); break;
+            case 1: sb_appendf(sb, " v%d.freq_hi = $%02X;", vn, val); break;
+            case 2: sb_appendf(sb, " v%d.pw_lo = $%02X;", vn, val); break;
+            case 3: sb_appendf(sb, " v%d.pw_hi = $%02X;", vn, val & 0x0F); break;
+            case 4: sb_appendf(sb, " v%d.ctrl = $%02X;", vn, val); break;
+            case 5: sb_appendf(sb, " v%d.attack = %u; v%d.decay = %u;", vn, (val >> 4) & 0x0F, vn, val & 0x0F); break;
+            case 6: sb_appendf(sb, " v%d.sustain = %u; v%d.release = %u;", vn, (val >> 4) & 0x0F, vn, val & 0x0F); break;
+        }
+    } else if (reg == 21 || reg == 22) {
+        if (reg == 21) fc_lo[chip] = val;
+        else           fc_hi[chip] = val;
+        uint16_t fc = (uint16_t)(((uint16_t)fc_hi[chip] << 3) | (fc_lo[chip] & 0x07));
+        sb_appendf(sb, " filter.cutoff = %u;", fc);
+    } else if (reg == 23) {
+        sb_appendf(sb, " filter.res = %u; filter.route = %u;", (val >> 4) & 0x0F, val & 0x07);
+    } else if (reg == 24) {
+        sb_appendf(sb, " vol = %u; filter.mode = %u; v3_off = %u;",
+                   val & 0x0F, (val >> 4) & 0x07, (val >> 7) & 1);
+    }
+}
+
+bool sidfile_import_cycles_to_rslab(
+    const char *path,
+    int song_num,
+    int seconds,
+    char **out_rslab,
+    SidFileInfo *out_info,
+    Cpu6502Stats *out_stats,
+    char *err_buf,
+    int err_len
+) {
+    *out_rslab = NULL;
+    SidFileInfo info;
+    uint16_t init_addr = 0, play_addr = 0;
+    CycleCaptureCtx cap;
+    memset(&cap, 0, sizeof(cap));
+    Cpu6502 cpu;
+
+    if (!sidfile_prepare_cpu(path, cycle_capture_hook, &cap, out_stats, &info,
+                             &init_addr, &play_addr, &cpu, err_buf, err_len)) {
+        return false;
+    }
+    cap.second_sid = info.second_sid_addr;
+    cap.cpu = &cpu;
+
+    int song = (song_num > 0) ? song_num : (info.start_song > 0 ? info.start_song : 1);
+    if (song > info.songs && info.songs > 0) song = 1;
+
+    cpu.a = (uint8_t)(song - 1);
+    cpu.cycles = 0;
+    cap.frame_base_cycles = 0;
+    cpu6502_jsr(&cpu, init_addr, 500000);
+
+    int dur_sec = (seconds > 0) ? seconds : 60;
+    int fps = info.is_ntsc ? 60 : 50;
+    uint64_t frame_cycles = info.is_ntsc ? 17050ULL : 19656ULL;
+    uint32_t clock_hz = info.is_ntsc ? 1022727U : 985248U;
+    int total_frames = dur_sec * fps;
+
+    for (int fr = 0; fr < total_frames; fr++) {
+        cap.frame_base_cycles = (uint64_t)(fr + 1) * frame_cycles;
+        cpu.cycles = 0;
+        if (play_addr != 0) {
+            cpu6502_jsr(&cpu, play_addr, 100000);
+        }
+    }
+
+    if (cap.oom) {
+        free(cap.events);
+        snprintf(err_buf, err_len, "Out of memory capturing cycle events");
+        return false;
+    }
+
+    StrBuf sb = {0};
+    sb_appendf(&sb, "// Converted from HVSC %s v%u (cycle-exact NOP/MOV stream)\n", info.magic, info.version);
+    sb_appendf(&sb, "// Title:    %s\n", info.name);
+    sb_appendf(&sb, "// Author:   %s\n", info.author);
+    sb_appendf(&sb, "// Released: %s\n\n", info.released);
+
+    if (info.second_sid_addr != 0) {
+        sb_appendf(&sb, "chip[0] = SID, LEFT;\nchip[1] = SID, RIGHT;\n");
+    } else {
+        sb_appendf(&sb, "chip = SID;\n");
+    }
+    sb_appendf(&sb, "stereo = STEREO_ON;\n");
+    sb_appendf(&sb, "clock_hz = %u;\n", clock_hz);
+    sb_appendf(&sb, "loop_cycles = %llu;\n\n", (unsigned long long)((uint64_t)total_frames * frame_cycles));
+
+    uint8_t fc_lo[2] = {0, 0}, fc_hi[2] = {0, 0};
+    int i = 0;
+    while (i < cap.count) {
+        uint64_t cyc = cap.events[i].cycle;
+        sb_appendf(&sb, "cycle(%llu) {", (unsigned long long)cyc);
+        int in_blk = 0;
+        while (i < cap.count && cap.events[i].cycle == cyc) {
+            /* Split if approaching SCRIPT_MAX_ASSIGNS_PER_BLOCK */
+            if (in_blk + 3 >= SCRIPT_MAX_ASSIGNS_PER_BLOCK) {
+                sb_appendf(&sb, " }\ncycle(%llu) {", (unsigned long long)cyc);
+                in_blk = 0;
+            }
+            const CycleWriteEvent *ev = &cap.events[i];
+            sb_append_sid_reg_assign(&sb, ev->chip, ev->reg, ev->val, fc_lo, fc_hi);
+            in_blk += (ev->reg == 5 || ev->reg == 6 || ev->reg == 23) ? 2 : (ev->reg == 24 ? 3 : 1);
+            i++;
+        }
+        sb_appendf(&sb, " }\n");
+    }
+
+    free(cap.events);
+    if (out_info) *out_info = info;
+    *out_rslab = sb.data;
+    return sb.data != NULL;
+}
+
+bool sidfile_use_sample_frames(void) {
+    const char *env = getenv("RSLAB_SAMPLE_FRAMES");
+    return env && strcasecmp(env, "true") == 0;
+}
+
+bool sidfile_import_auto_to_rslab(
+    const char *path,
+    int song_num,
+    int seconds,
+    char **out_rslab,
+    SidFileInfo *out_info,
+    Cpu6502Stats *out_stats,
+    char *err_buf,
+    int err_len
+) {
+    if (sidfile_use_sample_frames()) {
+        return sidfile_import_to_rslab(path, song_num, seconds, out_rslab, out_info, out_stats, err_buf, err_len);
+    }
+    return sidfile_import_cycles_to_rslab(path, song_num, seconds, out_rslab, out_info, out_stats, err_buf, err_len);
+}
+
 /* ---- Export .rslab -> PSID v2 .sid ---- */
 bool sidfile_export_from_script(
     const SoundScript *sc,
@@ -407,18 +626,20 @@ bool sidfile_export_from_script(
     SoundRack sim;
     rack_init(&sim, 44100.0);
     SoundScript *sc_copy = (SoundScript *)malloc(sizeof(SoundScript));
-    if (!sc_copy) {
+    if (!sc_copy || !script_clone(sc_copy, sc)) {
+        free(sc_copy);
         snprintf(err_buf, err_len, "Out of memory");
         return false;
     }
-    *sc_copy = *sc;
     script_reset_playback(sc_copy);
     sc_copy->running = true;
 
     double bpm = sc_copy->bpm > 0.0 ? sc_copy->bpm : 120.0;
+    double clk = sc_copy->clock_hz > 0.0 ? sc_copy->clock_hz : 985248.0;
     double loop_sec = 0.0;
     if (sc_copy->loop_beats > 0.0) loop_sec += sc_copy->loop_beats * (60.0 / bpm);
     if (sc_copy->loop_milli > 0.0) loop_sec += sc_copy->loop_milli / 1000.0;
+    if (sc_copy->loop_cycles > 0.0) loop_sec += sc_copy->loop_cycles / clk;
     if (loop_sec <= 0.0) loop_sec = 16.0;
     if (loop_sec > 60.0) loop_sec = 60.0;
 
@@ -428,6 +649,7 @@ bool sidfile_export_from_script(
     /* 6502 driver at $1000, data at $1080 (max ~48KB) */
     uint8_t *events = (uint8_t *)malloc(49152);
     if (!events) {
+        script_free_clone(sc_copy);
         free(sc_copy);
         snprintf(err_buf, err_len, "Out of memory");
         return false;
@@ -547,6 +769,7 @@ bool sidfile_export_from_script(
     FILE *f = fopen(out_path, "wb");
     if (!f) {
         free(events);
+        script_free_clone(sc_copy);
         free(sc_copy);
         snprintf(err_buf, err_len, "Cannot write '%s'", out_path);
         return false;
@@ -556,6 +779,7 @@ bool sidfile_export_from_script(
     fwrite(events, 1, ev_len, f);
     fclose(f);
     free(events);
+    script_free_clone(sc_copy);
     free(sc_copy);
     return true;
 }
@@ -607,6 +831,11 @@ bool sidfile_export_wav(
     rack_reset(sim);
 
     *sc_copy = *sc;
+    if (!script_clone(sc_copy, sc)) {
+        free(sim); free(sc_copy); fclose(f);
+        snprintf(err_buf, err_len, "Out of memory");
+        return false;
+    }
     for (int i = 0; i < sc_copy->setup_count; i++) {
         script_apply_assign(sim, &sc_copy->setup[i]);
     }
@@ -654,6 +883,7 @@ bool sidfile_export_wav(
 
     fclose(f);
     free(sim);
+    script_free_clone(sc_copy);
     free(sc_copy);
     return true;
 }

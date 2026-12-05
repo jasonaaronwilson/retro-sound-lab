@@ -62,8 +62,10 @@ void cli_print_help(void) {
     printf("  demo <play|stop>           Play/stop built-in demo (SID/YM2612/YM2608)\n");
     printf("  load <file.rslab|.sid>     Load & run a .rslab script or HVSC .sid file\n");
     printf("  loadsid <file.sid> [song] [secs]   Import HVSC .sid into .rslab and play\n");
+    printf("  loadsidc <file.sid> [song] [secs]  Import .sid as cycle(N) stream and play\n");
     printf("  savesid <file.sid> [title]         Export loaded script as PSID v2 .sid\n");
-    printf("  sid2rslab <in.sid> <out.rslab> [song] [secs]  Convert .sid -> .rslab file\n");
+    printf("  sid2rslab <in.sid> <out.rslab> [song] [secs]   Convert .sid -> .rslab file\n");
+    printf("  sid2rslabc <in.sid> <out.rslab> [song] [secs]  Convert .sid -> cycle(N) .rslab\n");
     printf("  run / stop                 Start or stop loaded script\n");
     printf("  fields                     List all bitfields, rack syntax & symbols\n");
     printf("  reset                      Reset all chips in rack\n");
@@ -489,11 +491,12 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         return true;
     }
 
-    if (strcmp(cmd, "loadsid") == 0 ||
+    bool is_loadsidc = (strcmp(cmd, "loadsidc") == 0);
+    if (strcmp(cmd, "loadsid") == 0 || is_loadsidc ||
         (strcmp(cmd, "load") == 0 && argc >= 2 && strlen(argv[1]) > 4 &&
          strcasecmp(argv[1] + strlen(argv[1]) - 4, ".sid") == 0)) {
         if (argc < 2) {
-            if (out_buf) snprintf(out_buf, out_len, "Usage: loadsid <file.sid> [song] [secs]");
+            if (out_buf) snprintf(out_buf, out_len, "Usage: %s <file.sid> [song] [secs]", is_loadsidc ? "loadsidc" : "loadsid");
             return true;
         }
         long song = 0, secs = 60;
@@ -504,7 +507,10 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         SidFileInfo info;
         Cpu6502Stats *stats = (Cpu6502Stats *)calloc(1, sizeof(Cpu6502Stats));
         char err[160] = {0};
-        if (!sidfile_import_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, stats, err, sizeof(err))) {
+        bool imported = is_loadsidc
+            ? sidfile_import_cycles_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, stats, err, sizeof(err))
+            : sidfile_import_auto_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, stats, err, sizeof(err));
+        if (!imported) {
             free(stats);
             if (out_buf) snprintf(out_buf, out_len, "SID error: %s", err);
             return true;
@@ -599,9 +605,11 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         return true;
     }
 
-    if (strcmp(cmd, "sid2rslab") == 0) {
+    bool is_sid2c = (strcmp(cmd, "sid2rslabc") == 0);
+    if (strcmp(cmd, "sid2rslab") == 0 || is_sid2c) {
         if (argc < 3) {
-            if (out_buf) snprintf(out_buf, out_len, "Usage: sid2rslab <in.sid> <out.rslab> [song] [secs]");
+            if (out_buf) snprintf(out_buf, out_len, "Usage: %s <in.sid> <out.rslab> [song] [secs]",
+                                  is_sid2c ? "sid2rslabc" : "sid2rslab");
             return true;
         }
         long song = 0, secs = 60;
@@ -610,7 +618,10 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         char *rslab_txt = NULL;
         SidFileInfo info;
         char err[160] = {0};
-        if (!sidfile_import_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, NULL, err, sizeof(err))) {
+        bool ok_conv = is_sid2c
+            ? sidfile_import_cycles_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, NULL, err, sizeof(err))
+            : sidfile_import_auto_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, NULL, err, sizeof(err));
+        if (!ok_conv) {
             if (out_buf) snprintf(out_buf, out_len, "SID error: %s", err);
             return true;
         }
