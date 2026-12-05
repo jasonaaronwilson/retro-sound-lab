@@ -106,8 +106,11 @@ void script_seek(SidScript *sc, SoundRack *rack, double target_sec);
  */
 bool script_parse_text(SidScript *sc, SoundRack *rack, const char *text, char *err_buf, int err_len);
 
-/* Load and parse a .sidc file */
+/* Load and parse a .rslab file */
 bool script_load_file(SidScript *sc, SoundRack *rack, const char *path, char *err_buf, int err_len);
+
+/* Save current SidScript document as a .rslab file */
+bool script_save_rslab(const SidScript *sc, const SoundRack *rack, const char *path, char *err_buf, int err_len);
 
 /* Advance script clock by dt seconds and apply any triggered blocks */
 void script_tick(SidScript *sc, SoundRack *rack, double dt);

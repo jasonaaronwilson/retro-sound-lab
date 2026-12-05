@@ -556,6 +556,40 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         return true;
     }
 
+    if (strcmp(cmd, "save") == 0) {
+        if (argc < 2) {
+            if (out_buf) snprintf(out_buf, out_len, "Usage: save <out.rslab>");
+            return true;
+        }
+        char err[160] = {0};
+        SDL_LockMutex(ctx->lock);
+        bool ok = script_save_rslab(ctx->script, ctx->rack, argv[1], err, sizeof(err));
+        SDL_UnlockMutex(ctx->lock);
+        if (ok) {
+            if (out_buf) snprintf(out_buf, out_len, "Saved .rslab to '%s'", argv[1]);
+        } else {
+            if (out_buf) snprintf(out_buf, out_len, "Save error: %s", err);
+        }
+        return true;
+    }
+
+    if (strcmp(cmd, "savewav") == 0) {
+        if (argc < 2) {
+            if (out_buf) snprintf(out_buf, out_len, "Usage: savewav <out.wav>");
+            return true;
+        }
+        char err[160] = {0};
+        SDL_LockMutex(ctx->lock);
+        bool ok = sidfile_export_wav(ctx->script, ctx->rack, argv[1], err, sizeof(err));
+        SDL_UnlockMutex(ctx->lock);
+        if (ok) {
+            if (out_buf) snprintf(out_buf, out_len, "Exported WAV to '%s'", argv[1]);
+        } else {
+            if (out_buf) snprintf(out_buf, out_len, "WAV export error: %s", err);
+        }
+        return true;
+    }
+
     if (strcmp(cmd, "sid2rslab") == 0) {
         if (argc < 3) {
             if (out_buf) snprintf(out_buf, out_len, "Usage: sid2rslab <in.sid> <out.rslab> [song] [secs]");

@@ -909,3 +909,103 @@ bool script_is_demo_playing(const SidScript *sc, const SoundRack *rack) {
     if (rack->chips[0].type == CHIP_SID && rack->chips[0].sid.demo_playing) return true;
     return sc->running;
 }
+
+static void write_assign_rslab(FILE *f, const ScriptAssign *a) {
+    int vn = a->voice + 1;
+    uint32_t v = a->value;
+    switch (a->field) {
+        case BF_VOL:           fprintf(f, "vol = %u;", v); break;
+        case BF_FILTER_MODE:   fprintf(f, "filter.mode = %u;", v); break;
+        case BF_FILTER_LP:     fprintf(f, "filter.lp = %s;", v ? "ON" : "OFF"); break;
+        case BF_FILTER_BP:     fprintf(f, "filter.bp = %s;", v ? "ON" : "OFF"); break;
+        case BF_FILTER_HP:     fprintf(f, "filter.hp = %s;", v ? "ON" : "OFF"); break;
+        case BF_V3_OFF:        fprintf(f, "v3_off = %s;", v ? "ON" : "OFF"); break;
+        case BF_FILTER_CUTOFF: fprintf(f, "filter.cutoff = %u;", v); break;
+        case BF_FILTER_RES:    fprintf(f, "filter.res = %u;", v); break;
+        case BF_FILTER_ROUTE:  fprintf(f, "filter.route = %u;", v); break;
+        case BF_STEREO:        fprintf(f, "stereo = %s;", v ? "STEREO_ON" : "MONO"); break;
+        case BF_FREQ:
+            if (a->is_hz) fprintf(f, "v%d.freq_hz = %.2fHz;", vn, a->fvalue);
+            else          fprintf(f, "v%d.freq = $%04X;", vn, v);
+            break;
+        case BF_FREQ_HZ:       fprintf(f, "v%d.freq_hz = %.2fHz;", vn, a->fvalue); break;
+        case BF_FREQ_LO:       fprintf(f, "v%d.freq_lo = $%02X;", vn, v); break;
+        case BF_FREQ_HI:       fprintf(f, "v%d.freq_hi = $%02X;", vn, v); break;
+        case BF_PW:            fprintf(f, "v%d.pw = %u;", vn, v); break;
+        case BF_PW_LO:         fprintf(f, "v%d.pw_lo = $%02X;", vn, v); break;
+        case BF_PW_HI:         fprintf(f, "v%d.pw_hi = $%02X;", vn, v); break;
+        case BF_CTRL:          fprintf(f, "v%d.ctrl = $%02X;", vn, v); break;
+        case BF_WAVE:          fprintf(f, "v%d.wave = %u;", vn, v); break;
+        case BF_TRI:           fprintf(f, "v%d.tri = %s;", vn, v ? "ON" : "OFF"); break;
+        case BF_SAW:           fprintf(f, "v%d.saw = %s;", vn, v ? "ON" : "OFF"); break;
+        case BF_PULSE:         fprintf(f, "v%d.pulse = %s;", vn, v ? "ON" : "OFF"); break;
+        case BF_NOISE:         fprintf(f, "v%d.noise = %s;", vn, v ? "ON" : "OFF"); break;
+        case BF_GATE:          fprintf(f, "v%d.gate = %s;", vn, v ? "ON" : "OFF"); break;
+        case BF_SYNC:          fprintf(f, "v%d.sync = %s;", vn, v ? "ON" : "OFF"); break;
+        case BF_RING:          fprintf(f, "v%d.ring = %s;", vn, v ? "ON" : "OFF"); break;
+        case BF_TEST:          fprintf(f, "v%d.test = %s;", vn, v ? "ON" : "OFF"); break;
+        case BF_ATTACK:        fprintf(f, "v%d.attack = %u;", vn, v); break;
+        case BF_DECAY:         fprintf(f, "v%d.decay = %u;", vn, v); break;
+        case BF_SUSTAIN:       fprintf(f, "v%d.sustain = %u;", vn, v); break;
+        case BF_RELEASE:       fprintf(f, "v%d.release = %u;", vn, v); break;
+        case BF_PAN:           fprintf(f, "v%d.pan = %u;", vn, v); break;
+        case BF_VOICE_FILT:    fprintf(f, "v%d.filter = %s;", vn, v ? "ON" : "OFF"); break;
+        case BF_ALGO:          fprintf(f, "v%d.algo = %u;", vn, v); break;
+        case BF_FEEDBACK:      fprintf(f, "v%d.fb = %u;", vn, v); break;
+        default: break;
+    }
+}
+
+bool script_save_rslab(const SidScript *sc, const SoundRack *rack, const char *path, char *err_buf, int err_len) {
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        snprintf(err_buf, err_len, "Cannot write '%s'", path);
+        return false;
+    }
+    fprintf(f, "// Saved by Retro Sound Lab\n");
+    if (sc->title[0]) fprintf(f, "// Title: %s\n", sc->title);
+    fprintf(f, "\n");
+
+    if (rack) {
+        for (int c = 0; c < rack->num_chips; c++) {
+            fprintf(f, "chip[%d] = %s, %s;\n", c,
+                    chip_type_name(rack->chips[c].type),
+                    chip_route_name(rack->chips[c].route));
+        }
+        fprintf(f, "stereo = %s;\n", rack->stereo ? "STEREO_ON" : "MONO");
+    }
+
+    if (sc->bpm > 0.0) fprintf(f, "bpm = %.0f;\n", sc->bpm);
+    if (sc->loop_beats > 0.0) fprintf(f, "loop_beats = %.0f;\n", sc->loop_beats);
+    if (sc->loop_milli > 0.0) fprintf(f, "loop_milli = %.0f;\n", sc->loop_milli);
+    fprintf(f, "\n");
+
+    for (int i = 0; i < sc->setup_count; i++) {
+        write_assign_rslab(f, &sc->setup[i]);
+        fprintf(f, "\n");
+    }
+    if (sc->setup_count > 0) fprintf(f, "\n");
+
+    for (int b = 0; b < sc->num_blocks; b++) {
+        const ScriptBlock *blk = &sc->blocks[b];
+        if (blk->trig_type == TRIG_EVERY) fprintf(f, "every ");
+        if (blk->trig_beats != 0.0 && blk->trig_milli != 0.0) {
+            fprintf(f, "beat(%g) %c milli(%g) {",
+                    blk->trig_beats,
+                    blk->trig_milli >= 0.0 ? '+' : '-',
+                    fabs(blk->trig_milli));
+        } else if (blk->trig_beats != 0.0 || blk->trig_milli == 0.0) {
+            fprintf(f, "beat(%g) {", blk->trig_beats);
+        } else {
+            fprintf(f, "milli(%g) {", blk->trig_milli);
+        }
+        for (int a = 0; a < blk->num_assigns; a++) {
+            fprintf(f, " ");
+            write_assign_rslab(f, &blk->assigns[a]);
+        }
+        fprintf(f, " }\n");
+    }
+
+    fclose(f);
+    return true;
+}

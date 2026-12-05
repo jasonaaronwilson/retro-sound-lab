@@ -30,8 +30,9 @@ typedef struct {
     /* Timeline scrubber drag state */
     bool scrubbing;
 
-    /* Modal file load dialog (*.rslab, *.sid) */
+    /* Modal file load / directory picker dialog (*.rslab, *.sid) */
     bool load_dialog_open;
+    bool pick_dir_mode;
     char browser_dir[512];
     int  browser_count;
     int  browser_scroll;
@@ -40,6 +41,13 @@ typedef struct {
         char name[128];
         bool is_dir;
     } browser_entries[256];
+
+    /* Modal save / export dialog (.rslab, .sid, .wav) */
+    bool save_dialog_open;
+    bool save_is_export;    /* false=Save .rslab, true=Export .sid/.wav */
+    int  export_format;     /* 0=.sid, 1=.wav */
+    char save_dir[512];
+    char save_filename[128];
 } GuiState;
 
 bool gui_init(GuiState *gui);

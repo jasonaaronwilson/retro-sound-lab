@@ -46,4 +46,15 @@ bool sidfile_export_from_script(
     int err_len
 );
 
+/*
+ * Export a SidScript + SoundRack offline as a 44100 Hz 16-bit Stereo PCM .wav file.
+ */
+bool sidfile_export_wav(
+    const SidScript *sc,
+    const SoundRack *rack_template,
+    const char *out_path,
+    char *err_buf,
+    int err_len
+);
+
 #endif /* SIDFILE_H */

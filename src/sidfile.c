@@ -554,3 +554,101 @@ bool sidfile_export_from_script(
     free(sc_copy);
     return true;
 }
+
+static void put_le16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFF);
+    p[1] = (uint8_t)((v >> 8) & 0xFF);
+}
+
+static void put_le32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFF);
+    p[1] = (uint8_t)((v >> 8) & 0xFF);
+    p[2] = (uint8_t)((v >> 16) & 0xFF);
+    p[3] = (uint8_t)((v >> 24) & 0xFF);
+}
+
+bool sidfile_export_wav(
+    const SidScript *sc,
+    const SoundRack *rack_template,
+    const char *out_path,
+    char *err_buf,
+    int err_len
+) {
+    if (!sc || (!sc->loaded && sc->num_blocks == 0)) {
+        snprintf(err_buf, err_len, "No document loaded to export");
+        return false;
+    }
+
+    FILE *f = fopen(out_path, "wb");
+    if (!f) {
+        snprintf(err_buf, err_len, "Cannot write '%s'", out_path);
+        return false;
+    }
+
+    SoundRack *sim = (SoundRack *)calloc(1, sizeof(SoundRack));
+    SidScript *sc_copy = (SidScript *)malloc(sizeof(SidScript));
+    if (!sim || !sc_copy) {
+        free(sim); free(sc_copy); fclose(f);
+        snprintf(err_buf, err_len, "Out of memory");
+        return false;
+    }
+
+    *sim = *rack_template;
+    sim->sample_rate = 44100.0;
+    for (int c = 0; c < sim->num_chips; c++) {
+        if (sim->chips[c].type == CHIP_SID) sim->chips[c].sid.sample_rate = 44100.0;
+        else sim->chips[c].ym.sample_rate = 44100.0;
+    }
+    rack_reset(sim);
+
+    *sc_copy = *sc;
+    for (int i = 0; i < sc_copy->setup_count; i++) {
+        script_apply_assign(sim, &sc_copy->setup[i]);
+    }
+    script_reset_playback(sc_copy);
+    sc_copy->running = true;
+
+    double dur = sc_copy->total_sec > 0.0 ? sc_copy->total_sec : script_total_duration_sec(sc_copy);
+    if (dur < 1.0) dur = 1.0;
+    if (dur > 120.0) dur = 120.0;
+
+    uint32_t total_frames = (uint32_t)(dur * 44100.0);
+    uint32_t data_bytes = total_frames * 4; /* 2 ch * 16-bit */
+
+    uint8_t wav_hdr[44];
+    memcpy(wav_hdr, "RIFF", 4);
+    put_le32(wav_hdr + 4, 36 + data_bytes);
+    memcpy(wav_hdr + 8, "WAVEfmt ", 8);
+    put_le32(wav_hdr + 16, 16);      /* PCM chunk size */
+    put_le16(wav_hdr + 20, 1);       /* PCM format */
+    put_le16(wav_hdr + 22, 2);       /* Stereo */
+    put_le32(wav_hdr + 24, 44100);   /* Sample rate */
+    put_le32(wav_hdr + 28, 44100 * 4);
+    put_le16(wav_hdr + 32, 4);       /* Block align */
+    put_le16(wav_hdr + 34, 16);      /* Bits per sample */
+    memcpy(wav_hdr + 36, "data", 4);
+    put_le32(wav_hdr + 40, data_bytes);
+    fwrite(wav_hdr, 1, 44, f);
+
+    float fbuf[1024];
+    int16_t ibuf[1024];
+    uint32_t done = 0;
+    while (done < total_frames) {
+        uint32_t n = total_frames - done;
+        if (n > 512) n = 512;
+        script_tick(sc_copy, sim, (double)n / 44100.0);
+        rack_render_stereo(sim, fbuf, (int)n);
+        for (uint32_t i = 0; i < n * 2; i++) {
+            float s = fbuf[i];
+            if (s > 1.0f) s = 1.0f; else if (s < -1.0f) s = -1.0f;
+            ibuf[i] = (int16_t)(s * 32767.0f);
+        }
+        fwrite(ibuf, sizeof(int16_t), n * 2, f);
+        done += n;
+    }
+
+    fclose(f);
+    free(sim);
+    free(sc_copy);
+    return true;
+}
