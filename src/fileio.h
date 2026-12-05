@@ -35,10 +35,10 @@ bool sidfile_import_to_rslab(
 );
 
 /*
- * Export a SidScript (.rslab) as a standard PSID v2 .sid file (50 Hz PAL).
+ * Export a SoundScript (.rslab) as a standard PSID v2 .sid file (50 Hz PAL).
  */
 bool sidfile_export_from_script(
-    const SidScript *sc,
+    const SoundScript *sc,
     const char *out_path,
     const char *title,
     const char *author,
@@ -47,10 +47,10 @@ bool sidfile_export_from_script(
 );
 
 /*
- * Export a SidScript + SoundRack offline as a 44100 Hz 16-bit Stereo PCM .wav file.
+ * Export a SoundScript + SoundRack offline as a 44100 Hz 16-bit Stereo PCM .wav file.
  */
 bool sidfile_export_wav(
-    const SidScript *sc,
+    const SoundScript *sc,
     const SoundRack *rack_template,
     const char *out_path,
     char *err_buf,

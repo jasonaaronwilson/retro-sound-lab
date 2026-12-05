@@ -6,17 +6,17 @@
 #include <ctype.h>
 #include <math.h>
 
-void script_init(SidScript *sc) {
+void script_init(SoundScript *sc) {
     memset(sc, 0, sizeof(*sc));
     sc->bpm = 120.0;
 }
 
-static double block_time_sec(const SidScript *sc, const ScriptBlock *blk) {
+static double block_time_sec(const SoundScript *sc, const ScriptBlock *blk) {
     double bpm = sc->bpm > 0.0 ? sc->bpm : 120.0;
     return blk->trig_beats * (60.0 / bpm) + blk->trig_milli / 1000.0;
 }
 
-void script_reset_playback(SidScript *sc) {
+void script_reset_playback(SoundScript *sc) {
     sc->elapsed_sec = 0.0;
     for (int i = 0; i < sc->num_blocks; i++) {
         sc->blocks[i].fired = false;
@@ -468,7 +468,7 @@ static bool try_parse_chip_config(const char **pp, SoundRack *rack, char *err_bu
     return true;
 }
 
-static bool parse_assignment(const char **pp, SidScript *sc, SoundRack *rack, ScriptBlock *blk, char *err_buf, int err_len) {
+static bool parse_assignment(const char **pp, SoundScript *sc, SoundRack *rack, ScriptBlock *blk, char *err_buf, int err_len) {
     if (!blk) {
         const char *probe = *pp;
         if (try_parse_chip_config(&probe, rack, err_buf, err_len)) {
@@ -608,7 +608,7 @@ static bool parse_time_expr(const char **pp, double *out_beats, double *out_mill
     return true;
 }
 
-bool script_parse_text(SidScript *sc, SoundRack *rack, const char *text, char *err_buf, int err_len) {
+bool script_parse_text(SoundScript *sc, SoundRack *rack, const char *text, char *err_buf, int err_len) {
     const char *p = text;
     while (*(p = skip_ws_and_comments(p))) {
         bool is_every = false;
@@ -664,7 +664,7 @@ bool script_parse_text(SidScript *sc, SoundRack *rack, const char *text, char *e
     return true;
 }
 
-bool script_load_file(SidScript *sc, SoundRack *rack, const char *path, char *err_buf, int err_len) {
+bool script_load_file(SoundScript *sc, SoundRack *rack, const char *path, char *err_buf, int err_len) {
     FILE *f = fopen(path, "rb");
     if (!f) {
         snprintf(err_buf, err_len, "Cannot open '%s'", path);
@@ -701,7 +701,7 @@ bool script_load_file(SidScript *sc, SoundRack *rack, const char *path, char *er
     return ok;
 }
 
-void script_tick(SidScript *sc, SoundRack *rack, double dt) {
+void script_tick(SoundScript *sc, SoundRack *rack, double dt) {
     if (!sc->running || sc->num_blocks == 0) return;
 
     sc->elapsed_sec += dt;
@@ -758,7 +758,7 @@ void script_print_fields(void) {
     fflush(stdout);
 }
 
-double script_total_duration_sec(const SidScript *sc) {
+double script_total_duration_sec(const SoundScript *sc) {
     double bpm = sc->bpm > 0.0 ? sc->bpm : 120.0;
     double loop_sec = 0.0;
     if (sc->loop_beats > 0.0) loop_sec += sc->loop_beats * (60.0 / bpm);
@@ -773,7 +773,7 @@ double script_total_duration_sec(const SidScript *sc) {
     return (max_t > 0.0) ? (max_t + 0.5) : 1.0;
 }
 
-void script_seek(SidScript *sc, SoundRack *rack, double target_sec) {
+void script_seek(SoundScript *sc, SoundRack *rack, double target_sec) {
     if (!sc->loaded) return;
     double dur = sc->total_sec > 0.0 ? sc->total_sec : script_total_duration_sec(sc);
     if (target_sec < 0.0) target_sec = 0.0;
@@ -874,7 +874,7 @@ static const char *ym2608_demo_src =
     "beat(3) + milli(45) { v9.gate = OFF; }\n"
     "beat(4) - milli(15) { v1.gate = OFF; v2.gate = OFF; v7.gate = OFF; v9.gate = OFF; }\n";
 
-bool script_start_demo_for_rack(SidScript *sc, SoundRack *rack) {
+bool script_start_demo_for_rack(SoundScript *sc, SoundRack *rack) {
     ChipType ctype = rack->chips[0].type;
     script_stop_demo(sc, rack);
     const char *src = (ctype == CHIP_YM2608) ? ym2608_demo_src :
@@ -890,7 +890,7 @@ bool script_start_demo_for_rack(SidScript *sc, SoundRack *rack) {
     return true;
 }
 
-void script_stop_demo(SidScript *sc, SoundRack *rack) {
+void script_stop_demo(SoundScript *sc, SoundRack *rack) {
     sc->running = false;
     for (int c = 0; c < rack->num_chips; c++) {
         if (rack->chips[c].type == CHIP_SID) {
@@ -900,7 +900,7 @@ void script_stop_demo(SidScript *sc, SoundRack *rack) {
     rack_silence_all(rack);
 }
 
-bool script_is_demo_playing(const SidScript *sc, const SoundRack *rack) {
+bool script_is_demo_playing(const SoundScript *sc, const SoundRack *rack) {
     if (rack->chips[0].type == CHIP_SID && rack->chips[0].sid.demo_playing) return true;
     return sc->running;
 }
@@ -951,7 +951,7 @@ static void write_assign_rslab(FILE *f, const ScriptAssign *a) {
     }
 }
 
-bool script_save_rslab(const SidScript *sc, const SoundRack *rack, const char *path, char *err_buf, int err_len) {
+bool script_save_rslab(const SoundScript *sc, const SoundRack *rack, const char *path, char *err_buf, int err_len) {
     FILE *f = fopen(path, "wb");
     if (!f) {
         snprintf(err_buf, err_len, "Cannot write '%s'", path);

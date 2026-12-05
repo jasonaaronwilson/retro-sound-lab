@@ -8,7 +8,7 @@
 
 typedef struct {
     SoundRack *rack;
-    SidScript *script;
+    SoundScript *script;
     SDL_mutex *lock;
     bool      *quit_flag;
 } CliContext;

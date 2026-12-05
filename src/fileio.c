@@ -386,7 +386,7 @@ bool sidfile_import_to_rslab(
 
 /* ---- Export .rslab -> PSID v2 .sid ---- */
 bool sidfile_export_from_script(
-    const SidScript *sc,
+    const SoundScript *sc,
     const char *out_path,
     const char *title,
     const char *author,
@@ -401,7 +401,7 @@ bool sidfile_export_from_script(
     /* Simulate script on a temporary SID rack at 50 Hz PAL (20ms/frame) */
     SoundRack sim;
     rack_init(&sim, 44100.0);
-    SidScript *sc_copy = (SidScript *)malloc(sizeof(SidScript));
+    SoundScript *sc_copy = (SoundScript *)malloc(sizeof(SoundScript));
     if (!sc_copy) {
         snprintf(err_buf, err_len, "Out of memory");
         return false;
@@ -568,7 +568,7 @@ static void put_le32(uint8_t *p, uint32_t v) {
 }
 
 bool sidfile_export_wav(
-    const SidScript *sc,
+    const SoundScript *sc,
     const SoundRack *rack_template,
     const char *out_path,
     char *err_buf,
@@ -586,7 +586,7 @@ bool sidfile_export_wav(
     }
 
     SoundRack *sim = (SoundRack *)calloc(1, sizeof(SoundRack));
-    SidScript *sc_copy = (SidScript *)malloc(sizeof(SidScript));
+    SoundScript *sc_copy = (SoundScript *)malloc(sizeof(SoundScript));
     if (!sim || !sc_copy) {
         free(sim); free(sc_copy); fclose(f);
         snprintf(err_buf, err_len, "Out of memory");
