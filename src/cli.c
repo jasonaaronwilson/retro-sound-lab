@@ -1,5 +1,5 @@
 #include "cli.h"
-#include "sidfile.h"
+#include "fileio.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

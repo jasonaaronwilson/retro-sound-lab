@@ -1,5 +1,5 @@
-#ifndef SIDFILE_H
-#define SIDFILE_H
+#ifndef FILEIO_H
+#define FILEIO_H
 
 #include "rack.h"
 #include "script.h"
@@ -57,4 +57,4 @@ bool sidfile_export_wav(
     int err_len
 );
 
-#endif /* SIDFILE_H */
+#endif /* FILEIO_H */

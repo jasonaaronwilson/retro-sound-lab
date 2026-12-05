@@ -1,7 +1,7 @@
 #include "rack.h"
 #include "cli.h"
 #include "gui.h"
-#include "sidfile.h"
+#include "fileio.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,7 +9,7 @@
 #include <strings.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 22
+#define RETRO_SOUND_LAB_VERSION 23
 
 typedef struct {
     SoundRack *rack;
