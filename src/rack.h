@@ -69,6 +69,7 @@ void   rack_set_voice_adsr(SoundRack *rack, int global_v, uint8_t a, uint8_t d, 
 void   rack_set_voice_pan(SoundRack *rack, int global_v, uint8_t pan);
 void   rack_set_voice_muted(SoundRack *rack, int global_v, bool muted);
 bool   rack_is_voice_muted(const SoundRack *rack, int global_v);
+void   rack_silence_all(SoundRack *rack);
 
 /* Render mixed stereo output for all chips in the rack */
 void rack_render_stereo(SoundRack *rack, float *out_lr, int num_frames);

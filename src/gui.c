@@ -517,8 +517,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             } else {
                 cli->script->running = !cli->script->running;
                 if (!cli->script->running) {
-                    int tv = rack_total_voices(cli->rack);
-                    for (int v = 0; v < tv; v++) rack_set_voice_gate(cli->rack, v, false);
+                    rack_silence_all(cli->rack);
                 }
             }
             bool playing = cli->script->running;
@@ -564,8 +563,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             } else {
                 cli->script->running = !cli->script->running;
                 if (!cli->script->running) {
-                    int tv = rack_total_voices(cli->rack);
-                    for (int v = 0; v < tv; v++) rack_set_voice_gate(cli->rack, v, false);
+                    rack_silence_all(cli->rack);
                 }
             }
             bool playing = cli->script->running;

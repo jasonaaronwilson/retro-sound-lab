@@ -813,11 +813,9 @@ void script_seek(SidScript *sc, SoundRack *rack, double target_sec) {
         }
     }
 
-    /* If paused, keep gates quiet while preserving register state */
+    /* If paused, silence all voices immediately while preserving register state */
     if (!sc->running) {
-        for (int v = 0; v < tv; v++) {
-            rack_set_voice_gate(rack, v, false);
-        }
+        rack_silence_all(rack);
     }
 }
 
@@ -899,10 +897,7 @@ void script_stop_demo(SidScript *sc, SoundRack *rack) {
             sid_demo_stop(&rack->chips[c].sid);
         }
     }
-    int tv = rack_total_voices(rack);
-    for (int v = 0; v < tv; v++) {
-        rack_set_voice_gate(rack, v, false);
-    }
+    rack_silence_all(rack);
 }
 
 bool script_is_demo_playing(const SidScript *sc, const SoundRack *rack) {

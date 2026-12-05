@@ -231,6 +231,39 @@ bool rack_is_voice_muted(const SoundRack *rack, int global_v) {
     return (lv >= 0 && lv < 9) ? rack->chips[c].ym.voice_muted[lv] : false;
 }
 
+void rack_silence_all(SoundRack *rack) {
+    for (int c = 0; c < rack->num_chips; c++) {
+        if (rack->chips[c].type == CHIP_SID) {
+            SidChip *sid = &rack->chips[c].sid;
+            for (int v = 0; v < 3; v++) {
+                uint16_t addr = (uint16_t)(v * 7 + 4);
+                sid_poke(sid, addr, sid->regs[addr] & ~SID_CTRL_GATE);
+                sid->voices[v].env_level = 0.0f;
+                sid->voices[v].env_state = ENV_RELEASE;
+                sid->voices[v].last_out = 0.0f;
+            }
+            sid->filt_lp_l = sid->filt_bp_l = 0.0f;
+            sid->filt_lp_r = sid->filt_bp_r = 0.0f;
+        } else {
+            YmChip *ym = &rack->chips[c].ym;
+            for (int ch = 0; ch < 6; ch++) {
+                ym->fm[ch].key_on = false;
+                ym->fm[ch].fb_prev[0] = ym->fm[ch].fb_prev[1] = 0.0f;
+                for (int op = 0; op < 4; op++) {
+                    ym->fm[ch].ops[op].env_level = 0.0f;
+                    ym->fm[ch].ops[op].env_state = 3;
+                    ym->fm[ch].ops[op].last_out = 0.0f;
+                }
+            }
+            for (int s = 0; s < 3; s++) {
+                ym->ssg[s].gate = false;
+                ym->ssg[s].env_level = 0.0f;
+                ym->ssg[s].env_state = 3;
+            }
+        }
+    }
+}
+
 void rack_render_stereo(SoundRack *rack, float *out_lr, int num_frames) {
     float tmp[2048];
     int chunk = num_frames;
