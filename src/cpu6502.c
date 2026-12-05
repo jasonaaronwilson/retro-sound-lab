@@ -20,6 +20,10 @@ void cpu6502_init(Cpu6502 *cpu, CpuWriteHook hook, void *userdata) {
     cpu6502_reset(cpu);
 }
 
+void cpu6502_set_stats(Cpu6502 *cpu, Cpu6502Stats *stats) {
+    cpu->stats = stats;
+}
+
 void cpu6502_reset(Cpu6502 *cpu) {
     cpu->a = cpu->x = cpu->y = 0;
     cpu->sp = 0xFD;
@@ -28,16 +32,24 @@ void cpu6502_reset(Cpu6502 *cpu) {
     cpu->cycles = 0;
 }
 
-static inline uint8_t rd(Cpu6502 *c, uint16_t addr) {
+/* Instruction stream fetch (not counted as data read) */
+static inline uint8_t ifetch(Cpu6502 *c, uint16_t addr) {
     return c->mem[addr];
 }
 
-static inline uint16_t rd16(Cpu6502 *c, uint16_t addr) {
-    return (uint16_t)rd(c, addr) | ((uint16_t)rd(c, (uint16_t)(addr + 1)) << 8);
+static inline uint16_t ifetch16(Cpu6502 *c, uint16_t addr) {
+    return (uint16_t)c->mem[addr] | ((uint16_t)c->mem[(uint16_t)(addr + 1)] << 8);
+}
+
+/* Data read (counted in stats->read_count) */
+static inline uint8_t rd(Cpu6502 *c, uint16_t addr) {
+    if (c->stats) c->stats->read_count[addr]++;
+    return c->mem[addr];
 }
 
 static inline void wr(Cpu6502 *c, uint16_t addr, uint8_t val) {
     c->mem[addr] = val;
+    if (c->stats) c->stats->write_count[addr]++;
     if (c->write_hook && addr >= 0xD400 && addr <= 0xD7FF) {
         c->write_hook(c->hook_user, addr, val);
     }
@@ -73,27 +85,28 @@ static inline void cmp(Cpu6502 *c, uint8_t reg, uint8_t v) {
     set_zn(c, (uint8_t)diff);
 }
 
-static inline uint16_t am_imm(Cpu6502 *c)  { return c->pc++; }
-static inline uint16_t am_zp(Cpu6502 *c)   { return rd(c, c->pc++); }
-static inline uint16_t am_zpx(Cpu6502 *c)  { return (uint8_t)(rd(c, c->pc++) + c->x); }
-static inline uint16_t am_zpy(Cpu6502 *c)  { return (uint8_t)(rd(c, c->pc++) + c->y); }
-static inline uint16_t am_abs(Cpu6502 *c)  { uint16_t a = rd16(c, c->pc); c->pc += 2; return a; }
-static inline uint16_t am_absx(Cpu6502 *c) { uint16_t a = rd16(c, c->pc); c->pc += 2; return (uint16_t)(a + c->x); }
-static inline uint16_t am_absy(Cpu6502 *c) { uint16_t a = rd16(c, c->pc); c->pc += 2; return (uint16_t)(a + c->y); }
-static inline uint16_t am_izx(Cpu6502 *c)  {
-    uint8_t zp = (uint8_t)(rd(c, c->pc++) + c->x);
+static inline uint8_t  am_imm_val(Cpu6502 *c) { return ifetch(c, c->pc++); }
+static inline uint16_t am_zp(Cpu6502 *c)      { return ifetch(c, c->pc++); }
+static inline uint16_t am_zpx(Cpu6502 *c)     { return (uint8_t)(ifetch(c, c->pc++) + c->x); }
+static inline uint16_t am_zpy(Cpu6502 *c)     { return (uint8_t)(ifetch(c, c->pc++) + c->y); }
+static inline uint16_t am_abs(Cpu6502 *c)     { uint16_t a = ifetch16(c, c->pc); c->pc += 2; return a; }
+static inline uint16_t am_absx(Cpu6502 *c)    { uint16_t a = ifetch16(c, c->pc); c->pc += 2; return (uint16_t)(a + c->x); }
+static inline uint16_t am_absy(Cpu6502 *c)    { uint16_t a = ifetch16(c, c->pc); c->pc += 2; return (uint16_t)(a + c->y); }
+static inline uint16_t am_izx(Cpu6502 *c)     {
+    uint8_t zp = (uint8_t)(ifetch(c, c->pc++) + c->x);
     return (uint16_t)rd(c, zp) | ((uint16_t)rd(c, (uint8_t)(zp + 1)) << 8);
 }
-static inline uint16_t am_izy(Cpu6502 *c)  {
-    uint8_t zp = rd(c, c->pc++);
+static inline uint16_t am_izy(Cpu6502 *c)     {
+    uint8_t zp = ifetch(c, c->pc++);
     uint16_t base = (uint16_t)rd(c, zp) | ((uint16_t)rd(c, (uint8_t)(zp + 1)) << 8);
     return (uint16_t)(base + c->y);
 }
 
 static inline void branch(Cpu6502 *c, bool cond) {
-    int8_t rel = (int8_t)rd(c, c->pc++);
+    int8_t rel = (int8_t)ifetch(c, c->pc++);
     if (cond) {
         c->pc = (uint16_t)(c->pc + rel);
+        if (c->stats) c->stats->jump_target_count[c->pc]++;
         c->cycles++;
     }
 }
@@ -105,15 +118,17 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
     push(c, 0xFF);
     push(c, 0xFE);
     c->pc = addr;
+    if (c->stats) c->stats->jump_target_count[addr]++;
 
     while ((c->cycles - start_cycles) < max_cycles) {
         if (c->pc == 0xFFFF) break;
-        uint8_t op = rd(c, c->pc++);
+        if (c->stats) c->stats->exec_count[c->pc]++;
+        uint8_t op = ifetch(c, c->pc++);
         c->cycles += 2;
 
         switch (op) {
             /* LDA */
-            case 0xA9: c->a = rd(c, am_imm(c));  set_zn(c, c->a); break;
+            case 0xA9: c->a = am_imm_val(c);  set_zn(c, c->a); break;
             case 0xA5: c->a = rd(c, am_zp(c));   set_zn(c, c->a); break;
             case 0xB5: c->a = rd(c, am_zpx(c));  set_zn(c, c->a); break;
             case 0xAD: c->a = rd(c, am_abs(c));  set_zn(c, c->a); break;
@@ -122,13 +137,13 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
             case 0xA1: c->a = rd(c, am_izx(c));  set_zn(c, c->a); break;
             case 0xB1: c->a = rd(c, am_izy(c));  set_zn(c, c->a); break;
             /* LDX */
-            case 0xA2: c->x = rd(c, am_imm(c));  set_zn(c, c->x); break;
+            case 0xA2: c->x = am_imm_val(c);  set_zn(c, c->x); break;
             case 0xA6: c->x = rd(c, am_zp(c));   set_zn(c, c->x); break;
             case 0xB6: c->x = rd(c, am_zpy(c));  set_zn(c, c->x); break;
             case 0xAE: c->x = rd(c, am_abs(c));  set_zn(c, c->x); break;
             case 0xBE: c->x = rd(c, am_absy(c)); set_zn(c, c->x); break;
             /* LDY */
-            case 0xA0: c->y = rd(c, am_imm(c));  set_zn(c, c->y); break;
+            case 0xA0: c->y = am_imm_val(c);  set_zn(c, c->y); break;
             case 0xA4: c->y = rd(c, am_zp(c));   set_zn(c, c->y); break;
             case 0xB4: c->y = rd(c, am_zpx(c));  set_zn(c, c->y); break;
             case 0xAC: c->y = rd(c, am_abs(c));  set_zn(c, c->y); break;
@@ -162,7 +177,7 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
             case 0x08: push(c, c->p | FLAG_B | FLAG_U); break;
             case 0x28: c->p = (pop(c) & ~FLAG_B) | FLAG_U; break;
             /* Logical AND */
-            case 0x29: c->a &= rd(c, am_imm(c));  set_zn(c, c->a); break;
+            case 0x29: c->a &= am_imm_val(c);  set_zn(c, c->a); break;
             case 0x25: c->a &= rd(c, am_zp(c));   set_zn(c, c->a); break;
             case 0x35: c->a &= rd(c, am_zpx(c));  set_zn(c, c->a); break;
             case 0x2D: c->a &= rd(c, am_abs(c));  set_zn(c, c->a); break;
@@ -171,7 +186,7 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
             case 0x21: c->a &= rd(c, am_izx(c));  set_zn(c, c->a); break;
             case 0x31: c->a &= rd(c, am_izy(c));  set_zn(c, c->a); break;
             /* ORA */
-            case 0x09: c->a |= rd(c, am_imm(c));  set_zn(c, c->a); break;
+            case 0x09: c->a |= am_imm_val(c);  set_zn(c, c->a); break;
             case 0x05: c->a |= rd(c, am_zp(c));   set_zn(c, c->a); break;
             case 0x15: c->a |= rd(c, am_zpx(c));  set_zn(c, c->a); break;
             case 0x0D: c->a |= rd(c, am_abs(c));  set_zn(c, c->a); break;
@@ -180,7 +195,7 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
             case 0x01: c->a |= rd(c, am_izx(c));  set_zn(c, c->a); break;
             case 0x11: c->a |= rd(c, am_izy(c));  set_zn(c, c->a); break;
             /* EOR */
-            case 0x49: c->a ^= rd(c, am_imm(c));  set_zn(c, c->a); break;
+            case 0x49: c->a ^= am_imm_val(c);  set_zn(c, c->a); break;
             case 0x45: c->a ^= rd(c, am_zp(c));   set_zn(c, c->a); break;
             case 0x55: c->a ^= rd(c, am_zpx(c));  set_zn(c, c->a); break;
             case 0x4D: c->a ^= rd(c, am_abs(c));  set_zn(c, c->a); break;
@@ -192,7 +207,7 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
             case 0x24: { uint8_t v = rd(c, am_zp(c));  c->p = (c->p & ~(FLAG_Z|FLAG_V|FLAG_N)) | ((c->a & v)==0 ? FLAG_Z : 0) | (v & (FLAG_V|FLAG_N)); break; }
             case 0x2C: { uint8_t v = rd(c, am_abs(c)); c->p = (c->p & ~(FLAG_Z|FLAG_V|FLAG_N)) | ((c->a & v)==0 ? FLAG_Z : 0) | (v & (FLAG_V|FLAG_N)); break; }
             /* ADC */
-            case 0x69: adc(c, rd(c, am_imm(c)));  break;
+            case 0x69: adc(c, am_imm_val(c));  break;
             case 0x65: adc(c, rd(c, am_zp(c)));   break;
             case 0x75: adc(c, rd(c, am_zpx(c)));  break;
             case 0x6D: adc(c, rd(c, am_abs(c)));  break;
@@ -201,7 +216,7 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
             case 0x61: adc(c, rd(c, am_izx(c)));  break;
             case 0x71: adc(c, rd(c, am_izy(c)));  break;
             /* SBC */
-            case 0xE9: sbc(c, rd(c, am_imm(c)));  break;
+            case 0xE9: sbc(c, am_imm_val(c));  break;
             case 0xE5: sbc(c, rd(c, am_zp(c)));   break;
             case 0xF5: sbc(c, rd(c, am_zpx(c)));  break;
             case 0xED: sbc(c, rd(c, am_abs(c)));  break;
@@ -210,7 +225,7 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
             case 0xE1: sbc(c, rd(c, am_izx(c)));  break;
             case 0xF1: sbc(c, rd(c, am_izy(c)));  break;
             /* CMP / CPX / CPY */
-            case 0xC9: cmp(c, c->a, rd(c, am_imm(c)));  break;
+            case 0xC9: cmp(c, c->a, am_imm_val(c));  break;
             case 0xC5: cmp(c, c->a, rd(c, am_zp(c)));   break;
             case 0xD5: cmp(c, c->a, rd(c, am_zpx(c)));  break;
             case 0xCD: cmp(c, c->a, rd(c, am_abs(c)));  break;
@@ -218,10 +233,10 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
             case 0xD9: cmp(c, c->a, rd(c, am_absy(c))); break;
             case 0xC1: cmp(c, c->a, rd(c, am_izx(c)));  break;
             case 0xD1: cmp(c, c->a, rd(c, am_izy(c)));  break;
-            case 0xE0: cmp(c, c->x, rd(c, am_imm(c)));  break;
+            case 0xE0: cmp(c, c->x, am_imm_val(c));  break;
             case 0xE4: cmp(c, c->x, rd(c, am_zp(c)));   break;
             case 0xEC: cmp(c, c->x, rd(c, am_abs(c)));  break;
-            case 0xC0: cmp(c, c->y, rd(c, am_imm(c)));  break;
+            case 0xC0: cmp(c, c->y, am_imm_val(c));  break;
             case 0xC4: cmp(c, c->y, rd(c, am_zp(c)));   break;
             case 0xCC: cmp(c, c->y, rd(c, am_abs(c)));  break;
             /* INC / DEC */
@@ -268,20 +283,25 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
             case 0xD0: branch(c, (c->p & FLAG_Z) == 0); break;
             case 0xF0: branch(c, (c->p & FLAG_Z) != 0); break;
             /* Jumps & Subroutines */
-            case 0x4C: c->pc = rd16(c, c->pc); break;
+            case 0x4C:
+                c->pc = ifetch16(c, c->pc);
+                if (c->stats) c->stats->jump_target_count[c->pc]++;
+                break;
             case 0x6C: {
-                uint16_t ptr = rd16(c, c->pc);
+                uint16_t ptr = ifetch16(c, c->pc);
                 uint16_t lo = rd(c, ptr);
                 uint16_t hi = rd(c, (uint16_t)((ptr & 0xFF00) | ((ptr + 1) & 0x00FF)));
                 c->pc = lo | (hi << 8);
+                if (c->stats) c->stats->jump_target_count[c->pc]++;
                 break;
             }
             case 0x20: {
-                uint16_t target = rd16(c, c->pc);
+                uint16_t target = ifetch16(c, c->pc);
                 uint16_t ret = (uint16_t)(c->pc + 1);
                 push(c, (uint8_t)(ret >> 8));
                 push(c, (uint8_t)(ret & 0xFF));
                 c->pc = target;
+                if (c->stats) c->stats->jump_target_count[target]++;
                 break;
             }
             case 0x60: {
@@ -319,7 +339,7 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
                 c->pc += 2; break;
             /* AXS / SBX #imm: X = (A & X) - imm */
             case 0xCB: {
-                uint8_t v = rd(c, am_imm(c));
+                uint8_t v = am_imm_val(c);
                 uint8_t ax = c->a & c->x;
                 c->p = (c->p & ~FLAG_C) | (ax >= v ? FLAG_C : 0);
                 c->x = (uint8_t)(ax - v);
@@ -328,19 +348,19 @@ void cpu6502_jsr(Cpu6502 *c, uint16_t addr, uint64_t max_cycles) {
             }
             /* ANC #imm */
             case 0x0B: case 0x2B:
-                c->a &= rd(c, am_imm(c)); set_zn(c, c->a);
+                c->a &= am_imm_val(c); set_zn(c, c->a);
                 c->p = (c->p & ~FLAG_C) | (c->a >> 7);
                 break;
             /* ALR #imm */
             case 0x4B:
-                c->a &= rd(c, am_imm(c));
+                c->a &= am_imm_val(c);
                 c->p = (c->p & ~FLAG_C) | (c->a & 1);
                 c->a >>= 1; set_zn(c, c->a);
                 break;
             /* ARR #imm */
             case 0x6B: {
                 uint8_t ci = (c->p & FLAG_C) << 7;
-                c->a = ((c->a & rd(c, am_imm(c))) >> 1) | ci;
+                c->a = ((c->a & am_imm_val(c)) >> 1) | ci;
                 set_zn(c, c->a);
                 c->p = (c->p & ~FLAG_C) | ((c->a >> 6) & 1);
                 break;
@@ -504,10 +524,18 @@ static void format_label(uint16_t addr, uint8_t ltype, char *buf, size_t cap) {
     if (ltype == 3) snprintf(buf, cap, "init");
     else if (ltype == 4) snprintf(buf, cap, "play");
     else if (ltype == 2) snprintf(buf, cap, "sub_%04X", addr);
+    else if (ltype == 5) snprintf(buf, cap, "jmp_%04X", addr);
     else snprintf(buf, cap, "loc_%04X", addr);
 }
 
-bool cpu6502_disasm_sid(const uint8_t *sid_bytes, size_t sid_len, DisasmListing *out) {
+static void fmt_stat_col(uint32_t v, char *buf, size_t cap) {
+    if (v == 0) snprintf(buf, cap, "   .");
+    else if (v < 10000) snprintf(buf, cap, "%4u", v);
+    else if (v < 1000000) snprintf(buf, cap, "%3uk", v / 1000);
+    else snprintf(buf, cap, "%3uM", v / 1000000);
+}
+
+bool cpu6502_disasm_sid(const uint8_t *sid_bytes, size_t sid_len, const Cpu6502Stats *stats, DisasmListing *out) {
     memset(out, 0, sizeof(*out));
     if (!sid_bytes || sid_len < 0x76) return false;
     if (memcmp(sid_bytes, "PSID", 4) != 0 && memcmp(sid_bytes, "RSID", 4) != 0) return false;
@@ -540,12 +568,16 @@ bool cpu6502_disasm_sid(const uint8_t *sid_bytes, size_t sid_len, DisasmListing 
 
     size_t off = 0;
     while (off < plen) {
+        uint16_t pc = (uint16_t)(load_addr + off);
+        if (stats && stats->exec_count[pc] == 0) {
+            off++;
+            continue;
+        }
         uint8_t op = payload[off];
         DisAddrMode m = dis_ops[op].mnem ? dis_ops[op].mode : AM_UNK;
         int len = dis_op_len(m);
         if (off + (size_t)len > plen) len = 1;
 
-        uint16_t pc = (uint16_t)(load_addr + off);
         if (len == 3 && op == 0x20) { /* JSR */
             uint16_t tgt = (uint16_t)payload[off + 1] | ((uint16_t)payload[off + 2] << 8);
             if (tgt >= load_addr && tgt < end_addr && ltype[tgt] < 2) ltype[tgt] = 2;
@@ -560,21 +592,89 @@ bool cpu6502_disasm_sid(const uint8_t *sid_bytes, size_t sid_len, DisasmListing 
         off += (size_t)len;
     }
 
+    int prof_exec = 0, prof_data_r = 0, prof_data_w = 0, prof_jmps = 0;
+    if (stats) {
+        for (uint32_t a = load_addr; a < end_addr; a++) {
+            if (stats->jump_target_count[a] > 0) {
+                prof_jmps++;
+                if (ltype[a] == 0) ltype[a] = 5;
+            }
+            if (stats->exec_count[a] > 0) {
+                prof_exec++;
+            } else {
+                if (stats->read_count[a] > 0) prof_data_r++;
+                if (stats->write_count[a] > 0) prof_data_w++;
+            }
+        }
+    }
+
     /* Pass 2: Emit clean labeled assembly */
     char name[33] = {0}, author[33] = {0};
     memcpy(name, sid_bytes + 0x16, 32);
     memcpy(author, sid_bytes + 0x36, 32);
     dis_add_line(out, "; 6502 Two-Pass Disassembly: %s (%s)", name[0] ? name : "Untitled", author[0] ? author : "Unknown");
     dis_add_line(out, "; Load: $%04X  Init: $%04X  Play: $%04X  Size: %zu bytes", load_addr, init_addr, play_addr, plen);
+    if (stats) {
+        dis_add_line(out, "; Profile: %d exec insns, %d data-R bytes, %d data-W bytes, %d jump targets",
+                     prof_exec, prof_data_r, prof_data_w, prof_jmps);
+        dis_add_line(out, "; Columns: [Exec    R    W    J]  Addr   Bytes     Code / Data");
+    }
 
     off = 0;
+    uint32_t expected_pc = load_addr;
+    bool first_emitted = true;
     while (off < plen) {
         uint16_t pc = (uint16_t)(load_addr + off);
+        bool is_exec = (stats == NULL) || (stats->exec_count[pc] > 0);
+        bool is_data = (stats != NULL) && (stats->exec_count[pc] == 0) &&
+                       (stats->read_count[pc] > 0 || stats->write_count[pc] > 0);
+        if (stats && !is_exec && !is_data) {
+            off++;
+            continue;
+        }
+
+        if (stats && (first_emitted || (uint32_t)pc != expected_pc)) {
+            if (!first_emitted) dis_add_line(out, "");
+            dis_add_line(out, "  .ORG $%04X", pc);
+            first_emitted = false;
+        }
+
         if (ltype[pc] != 0) {
             char lbl[24];
             format_label(pc, ltype[pc], lbl, sizeof(lbl));
             dis_add_line(out, "");
-            dis_add_line(out, "%s:", lbl);
+            if (stats && stats->jump_target_count[pc] > 0) {
+                dis_add_line(out, "%s:  ; J=%u", lbl, stats->jump_target_count[pc]);
+            } else {
+                dis_add_line(out, "%s:", lbl);
+            }
+        }
+
+        if (is_data) {
+            int n = 0;
+            uint32_t max_r = 0, max_w = 0;
+            char hex[16] = "", ops[24] = "";
+            size_t hpos = 0, opos = 0;
+            while (n < 4 && off + (size_t)n < plen) {
+                uint16_t a = (uint16_t)(pc + n);
+                if (n > 0 && ltype[a] != 0) break;
+                if (stats->exec_count[a] > 0) break;
+                if (stats->read_count[a] == 0 && stats->write_count[a] == 0) break;
+                if (stats->read_count[a] > max_r) max_r = stats->read_count[a];
+                if (stats->write_count[a] > max_w) max_w = stats->write_count[a];
+                uint8_t b = payload[off + n];
+                hpos += (size_t)snprintf(hex + hpos, sizeof(hex) - hpos, "%s%02X", n ? " " : "", b);
+                opos += (size_t)snprintf(ops + opos, sizeof(ops) - opos, "%s$%02X", n ? "," : "", b);
+                n++;
+            }
+            char cr[8], cw[8], cj[8];
+            fmt_stat_col(max_r, cr, sizeof(cr));
+            fmt_stat_col(max_w, cw, sizeof(cw));
+            fmt_stat_col(stats->jump_target_count[pc], cj, sizeof(cj));
+            dis_add_line(out, "[   . %s %s %s]  $%04X  %-8s  .DATA %s", cr, cw, cj, pc, hex, ops);
+            off += (size_t)n;
+            expected_pc = (uint32_t)pc + (uint32_t)n;
+            continue;
         }
 
         uint8_t op = payload[off];
@@ -631,8 +731,24 @@ bool cpu6502_disasm_sid(const uint8_t *sid_bytes, size_t sid_len, DisasmListing 
             }
         }
 
-        dis_add_line(out, "  $%04X  %s  %-4s %s", pc, bytes_str, mnem, oper);
+        if (stats) {
+            uint32_t max_r = 0, max_w = 0;
+            for (int k = 0; k < len; k++) {
+                uint16_t a = (uint16_t)(pc + k);
+                if (stats->read_count[a] > max_r) max_r = stats->read_count[a];
+                if (stats->write_count[a] > max_w) max_w = stats->write_count[a];
+            }
+            char ce[8], cr[8], cw[8], cj[8];
+            fmt_stat_col(stats->exec_count[pc], ce, sizeof(ce));
+            fmt_stat_col(max_r, cr, sizeof(cr));
+            fmt_stat_col(max_w, cw, sizeof(cw));
+            fmt_stat_col(stats->jump_target_count[pc], cj, sizeof(cj));
+            dis_add_line(out, "[%s %s %s %s]  $%04X  %s  %-4s %s", ce, cr, cw, cj, pc, bytes_str, mnem, oper);
+        } else {
+            dis_add_line(out, "  $%04X  %s  %-4s %s", pc, bytes_str, mnem, oper);
+        }
         off += (size_t)len;
+        expected_pc = (uint32_t)pc + (uint32_t)len;
     }
 
     free(ltype);

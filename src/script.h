@@ -2,6 +2,7 @@
 #define SCRIPT_H
 
 #include "rack.h"
+#include "cpu6502.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -94,9 +95,10 @@ typedef struct {
     char        filename[128];
     char        title[64];
 
-    /* Original .sid bytes when loaded from an HVSC .sid file */
-    uint8_t    *sid_raw;
-    size_t      sid_raw_len;
+    /* Original .sid bytes and 6502 execution profile when loaded from an HVSC .sid file */
+    uint8_t      *sid_raw;
+    size_t        sid_raw_len;
+    Cpu6502Stats *sid_stats;
 } SoundScript;
 
 void script_init(SoundScript *sc);

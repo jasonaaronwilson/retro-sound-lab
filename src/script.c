@@ -8,6 +8,7 @@
 
 void script_init(SoundScript *sc) {
     free(sc->sid_raw);
+    free(sc->sid_stats);
     memset(sc, 0, sizeof(*sc));
     sc->bpm = 120.0;
 }

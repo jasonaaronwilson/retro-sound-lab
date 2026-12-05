@@ -502,8 +502,10 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
 
         char *rslab_txt = NULL;
         SidFileInfo info;
+        Cpu6502Stats *stats = (Cpu6502Stats *)calloc(1, sizeof(Cpu6502Stats));
         char err[160] = {0};
-        if (!sidfile_import_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, err, sizeof(err))) {
+        if (!sidfile_import_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, stats, err, sizeof(err))) {
+            free(stats);
             if (out_buf) snprintf(out_buf, out_len, "SID error: %s", err);
             return true;
         }
@@ -517,6 +519,7 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         script_init(ctx->script);
         ctx->script->sid_raw = raw_bytes;
         ctx->script->sid_raw_len = raw_len;
+        ctx->script->sid_stats = stats;
         snprintf(ctx->script->filename, sizeof(ctx->script->filename), "%s", argv[1]);
         snprintf(ctx->script->title, sizeof(ctx->script->title), "%s", info.name[0] ? info.name : argv[1]);
         bool ok = script_parse_text(ctx->script, ctx->rack, rslab_txt, err, sizeof(err));
@@ -607,7 +610,7 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         char *rslab_txt = NULL;
         SidFileInfo info;
         char err[160] = {0};
-        if (!sidfile_import_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, err, sizeof(err))) {
+        if (!sidfile_import_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, NULL, err, sizeof(err))) {
             if (out_buf) snprintf(out_buf, out_len, "SID error: %s", err);
             return true;
         }

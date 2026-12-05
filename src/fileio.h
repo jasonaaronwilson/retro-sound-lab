@@ -31,6 +31,7 @@ bool sidfile_import_to_rslab(
     int seconds,            /* capture duration; <=0 defaults to 60 */
     char **out_rslab,
     SidFileInfo *out_info,
+    Cpu6502Stats *out_stats,
     char *err_buf,
     int err_len
 );

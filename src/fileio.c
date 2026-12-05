@@ -225,6 +225,7 @@ bool sidfile_import_to_rslab(
     int seconds,
     char **out_rslab,
     SidFileInfo *out_info,
+    Cpu6502Stats *out_stats,
     char *err_buf,
     int err_len
 ) {
@@ -312,6 +313,10 @@ bool sidfile_import_to_rslab(
 
     Cpu6502 cpu;
     cpu6502_init(&cpu, capture_hook, &cap);
+    if (out_stats) {
+        memset(out_stats, 0, sizeof(*out_stats));
+        cpu6502_set_stats(&cpu, out_stats);
+    }
     if ((size_t)load_addr + plen > 65536) {
         plen = 65536 - load_addr;
     }

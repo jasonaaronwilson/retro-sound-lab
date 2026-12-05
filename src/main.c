@@ -9,7 +9,7 @@
 #include <strings.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 25
+#define RETRO_SOUND_LAB_VERSION 27
 
 typedef struct {
     SoundRack *rack;
@@ -53,8 +53,10 @@ int main(int argc, char *argv[]) {
         if (alen > 4 && strcasecmp(argv[1] + alen - 4, ".sid") == 0) {
             char *rslab_txt = NULL;
             SidFileInfo info;
-            if (sidfile_import_to_rslab(argv[1], 0, 60, &rslab_txt, &info, err, sizeof(err))) {
+            Cpu6502Stats *stats = (Cpu6502Stats *)calloc(1, sizeof(Cpu6502Stats));
+            if (sidfile_import_to_rslab(argv[1], 0, 60, &rslab_txt, &info, stats, err, sizeof(err))) {
                 fileio_read_bytes(argv[1], &script->sid_raw, &script->sid_raw_len);
+                script->sid_stats = stats;
                 if (script_parse_text(script, &rack, rslab_txt, err, sizeof(err))) {
                     script->loaded = true;
                     script->running = (script->num_blocks > 0);
@@ -66,6 +68,7 @@ int main(int argc, char *argv[]) {
                 }
                 free(rslab_txt);
             } else {
+                free(stats);
                 fprintf(stderr, "Failed to import SID '%s': %s\n", argv[1], err);
             }
         } else if (!script_load_file(script, &rack, argv[1], err, sizeof(err))) {
@@ -153,6 +156,7 @@ int main(int argc, char *argv[]) {
     SDL_DestroyMutex(lock);
     SDL_Quit();
     free(script->sid_raw);
+    free(script->sid_stats);
     free(script);
     printf("\n");
     fflush(stdout);

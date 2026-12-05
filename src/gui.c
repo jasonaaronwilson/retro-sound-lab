@@ -656,7 +656,8 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             SDL_LockMutex(cli->lock);
             if (cli->script->sid_raw && cli->script->sid_raw_len > 0) {
                 cpu6502_disasm_free(&gui->dis_listing);
-                if (cpu6502_disasm_sid(cli->script->sid_raw, cli->script->sid_raw_len, &gui->dis_listing)) {
+                if (cpu6502_disasm_sid(cli->script->sid_raw, cli->script->sid_raw_len,
+                                       cli->script->sid_stats, &gui->dis_listing)) {
                     gui->dis_scroll = 0;
                     gui->dis_dialog_open = true;
                 } else {
@@ -1504,7 +1505,11 @@ void gui_render(GuiState *gui, CliContext *cli) {
 
             Color tc = C_TEXT;
             if (ln[0] == ';') tc = C_DIM;
-            else if (ln[0] != ' ') tc = C_AMBER; /* label */
+            else if (strncmp(ln, "  .ORG", 6) == 0) tc = C_CYAN;
+            else if (ln[0] != ' ' && ln[0] != '[') tc = C_AMBER; /* label */
+            else if (strstr(ln, ".DATA")) tc = C_MAGENTA;
+            else if (ln[0] == '[' && strncmp(ln + 1, "   .", 4) == 0) tc = C_DIM;
+            else if (ln[0] == '[') tc = C_AMBER; /* executed instruction */
             else if (strstr(ln, "JSR") || strstr(ln, "JMP") || strstr(ln, "RTS")) tc = C_CYAN;
             draw_text(r, lx + 8, ry, ln, tc, 1);
         }
