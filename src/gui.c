@@ -186,15 +186,6 @@ static void browser_activate_entry(GuiState *gui, CliContext *cli, int idx) {
     }
 }
 
-static void set_save_ext(char *fname, size_t cap, const char *ext) {
-    char *dot = strrchr(fname, '.');
-    if (dot) *dot = '\0';
-    size_t len = strlen(fname);
-    if (len + strlen(ext) < cap) {
-        strcat(fname, ext);
-    }
-}
-
 static void init_default_music_dir(char *out, size_t cap) {
     const char *env_music = getenv("XDG_MUSIC_DIR");
     if (env_music && env_music[0]) {
@@ -245,16 +236,53 @@ static void init_default_music_dir(char *out, size_t cap) {
     }
 }
 
-static void execute_save_dialog(GuiState *gui, CliContext *cli) {
+static void gui_default_save_name(CliContext *cli, const char *ext, char *out, size_t cap) {
+    char src[128] = {0};
+    SDL_LockMutex(cli->lock);
+    snprintf(src, sizeof(src), "%s", cli->script->filename);
+    SDL_UnlockMutex(cli->lock);
+
+    const char *base = strrchr(src, '/');
+    base = base ? (base + 1) : src;
+    if (!base[0]) {
+        snprintf(out, cap, "output%s", ext);
+        return;
+    }
+    char stem[112];
+    snprintf(stem, sizeof(stem), "%s", base);
+    char *dot = strrchr(stem, '.');
+    if (dot && dot != stem) *dot = '\0';
+    snprintf(out, cap, "%s%s", stem, ext);
+}
+
+static bool has_ext_ci(const char *path, const char *ext) {
+    size_t plen = strlen(path), elen = strlen(ext);
+    return (plen >= elen && strcasecmp(path + plen - elen, ext) == 0);
+}
+
+static void execute_save_dialog(GuiState *gui, CliContext *cli, bool force) {
     if (!gui->save_filename[0]) return;
     char full[768];
-    if (gui->save_filename[0] == '/') {
+    if (force && gui->confirm_overwrite_path[0]) {
+        snprintf(full, sizeof(full), "%s", gui->confirm_overwrite_path);
+    } else if (gui->save_filename[0] == '/') {
         snprintf(full, sizeof(full), "%s", gui->save_filename);
     } else {
         snprintf(full, sizeof(full), "%s/%s", gui->save_dir[0] ? gui->save_dir : ".", gui->save_filename);
     }
+
+    if (!force) {
+        struct stat st;
+        if (stat(full, &st) == 0) {
+            snprintf(gui->confirm_overwrite_path, sizeof(gui->confirm_overwrite_path), "%s", full);
+            gui->save_dialog_open = false;
+            gui->confirm_overwrite_open = true;
+            return;
+        }
+    }
+
     char cmd[820], reply[200];
-    if (gui->save_is_listing) {
+    if (has_ext_ci(full, ".asm") || (gui->save_is_listing && !has_ext_ci(full, ".sid") && !has_ext_ci(full, ".wav"))) {
         FILE *f = fopen(full, "wb");
         if (!f) {
             snprintf(reply, sizeof(reply), "Cannot write '%s'", full);
@@ -270,19 +298,24 @@ static void execute_save_dialog(GuiState *gui, CliContext *cli) {
         cmd_log_push(gui, reply);
         snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", reply);
         gui->save_dialog_open = false;
+        gui->confirm_overwrite_open = false;
+        gui->confirm_overwrite_path[0] = '\0';
         return;
     }
-    if (!gui->save_is_export) {
-        snprintf(cmd, sizeof(cmd), "save %s", full);
-    } else if (gui->export_format == 0) {
+
+    if (has_ext_ci(full, ".sid")) {
         snprintf(cmd, sizeof(cmd), "savesid %s", full);
-    } else {
+    } else if (has_ext_ci(full, ".wav")) {
         snprintf(cmd, sizeof(cmd), "savewav %s", full);
+    } else {
+        snprintf(cmd, sizeof(cmd), "save %s", full);
     }
     cli_execute(cli, cmd, reply, sizeof(reply));
     cmd_log_push(gui, reply);
     snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", reply);
     gui->save_dialog_open = false;
+    gui->confirm_overwrite_open = false;
+    gui->confirm_overwrite_path[0] = '\0';
 }
 
 bool gui_init(GuiState *gui) {
@@ -633,6 +666,36 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         return true;
     }
 
+    /* Modal Overwrite Confirmation dialog */
+    if (gui->confirm_overwrite_open) {
+        const int dx = 220, dy = 240, dw = 600, dh = 160;
+        if (ev->type == SDL_KEYDOWN) {
+            SDL_Keycode sym = ev->key.keysym.sym;
+            if (sym == SDLK_ESCAPE) {
+                gui->confirm_overwrite_open = false;
+                gui->confirm_overwrite_path[0] = '\0';
+            } else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+                execute_save_dialog(gui, cli, true);
+            }
+            return true;
+        }
+        if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
+            int mx = ev->button.x, my = ev->button.y;
+            if (!pt_in(mx, my, dx, dy, dw, dh) ||
+                pt_in(mx, my, dx + dw - 34, dy + 8, 24, 22) ||
+                pt_in(mx, my, dx + dw - 100, dy + dh - 38, 84, 26)) {
+                gui->confirm_overwrite_open = false;
+                gui->confirm_overwrite_path[0] = '\0';
+                return true;
+            }
+            if (pt_in(mx, my, dx + dw - 216, dy + dh - 38, 108, 26)) {
+                execute_save_dialog(gui, cli, true);
+                return true;
+            }
+        }
+        return true;
+    }
+
     /* Modal save / export dialog */
     if (gui->save_dialog_open) {
         const int dx = 180, dy = 180, dw = 680, dh = 230;
@@ -652,7 +715,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 size_t len = strlen(gui->save_filename);
                 if (len > 0) gui->save_filename[len - 1] = '\0';
             } else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
-                execute_save_dialog(gui, cli);
+                execute_save_dialog(gui, cli, false);
             }
             return true;
         }
@@ -664,18 +727,6 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 gui->save_dialog_open = false;
                 return true;
             }
-            if (gui->save_is_export) {
-                if (pt_in(mx, my, dx + 130, dy + 132, 90, 24)) {
-                    gui->export_format = 0;
-                    set_save_ext(gui->save_filename, sizeof(gui->save_filename), ".sid");
-                    return true;
-                }
-                if (pt_in(mx, my, dx + 228, dy + 132, 90, 24)) {
-                    gui->export_format = 1;
-                    set_save_ext(gui->save_filename, sizeof(gui->save_filename), ".wav");
-                    return true;
-                }
-            }
             /* [DIR...] button to change output directory */
             if (pt_in(mx, my, dx + dw - 106, dy + 42, 88, 22)) {
                 gui->save_dialog_open = false;
@@ -685,7 +736,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 return true;
             }
             if (pt_in(mx, my, dx + dw - 196, dy + dh - 38, 88, 26)) {
-                execute_save_dialog(gui, cli);
+                execute_save_dialog(gui, cli, false);
                 return true;
             }
         }
@@ -956,22 +1007,12 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        /* 4. Save (.rslab) button */
-        if (pt_in(mx, my, 394, 8, 64, 24)) {
+        /* 4. Save... button (extension determines format: .rslab, .sid, .wav, .asm) */
+        if (pt_in(mx, my, 394, 8, 76, 24)) {
             gui->save_dialog_open = true;
             gui->save_is_export = false;
             gui->save_is_listing = false;
-            snprintf(gui->save_filename, sizeof(gui->save_filename), "output.rslab");
-            return true;
-        }
-
-        /* 5. Export (.sid / .wav) button */
-        if (pt_in(mx, my, 464, 8, 74, 24)) {
-            gui->save_dialog_open = true;
-            gui->save_is_export = true;
-            gui->save_is_listing = false;
-            snprintf(gui->save_filename, sizeof(gui->save_filename),
-                     gui->export_format == 0 ? "output.sid" : "output.wav");
+            gui_default_save_name(cli, ".rslab", gui->save_filename, sizeof(gui->save_filename));
             return true;
         }
 
@@ -1084,30 +1125,28 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 gui->save_is_export = false;
                 gui->save_is_listing = true;
                 gui->dis_is_script = false;
-                snprintf(gui->save_filename, sizeof(gui->save_filename), "disasm.asm");
+                gui_default_save_name(cli, ".asm", gui->save_filename, sizeof(gui->save_filename));
                 return true;
             }
             if (pt_in(mx, my, 648, 156, 104, 22)) {
                 gui->save_dialog_open = true;
                 gui->save_is_export = false;
                 gui->save_is_listing = false;
-                snprintf(gui->save_filename, sizeof(gui->save_filename), "output.rslab");
+                gui_default_save_name(cli, ".rslab", gui->save_filename, sizeof(gui->save_filename));
                 return true;
             }
             if (pt_in(mx, my, 760, 156, 92, 22)) {
                 gui->save_dialog_open = true;
-                gui->save_is_export = true;
+                gui->save_is_export = false;
                 gui->save_is_listing = false;
-                gui->export_format = 0;
-                snprintf(gui->save_filename, sizeof(gui->save_filename), "output.sid");
+                gui_default_save_name(cli, ".sid", gui->save_filename, sizeof(gui->save_filename));
                 return true;
             }
             if (pt_in(mx, my, 860, 156, 92, 22)) {
                 gui->save_dialog_open = true;
-                gui->save_is_export = true;
+                gui->save_is_export = false;
                 gui->save_is_listing = false;
-                gui->export_format = 1;
-                snprintf(gui->save_filename, sizeof(gui->save_filename), "output.wav");
+                gui_default_save_name(cli, ".wav", gui->save_filename, sizeof(gui->save_filename));
                 return true;
             }
             return true;
@@ -1352,15 +1391,10 @@ void gui_render(GuiState *gui, CliContext *cli) {
     draw_rect(r, 322, 8, 64, 24, C_CYAN);
     draw_text(r, 338, 16, "RACK", C_CYAN, 1);
 
-    /* 4. Save (.rslab) button */
-    fill_rect(r, 394, 8, 64, 24, C_ACCENT);
-    draw_rect(r, 394, 8, 64, 24, C_BORDER);
-    draw_text(r, 404, 16, "SAVE..", C_TEXT, 1);
-
-    /* 5. Export (.sid / .wav) button */
-    fill_rect(r, 464, 8, 74, 24, C_ACCENT);
-    draw_rect(r, 464, 8, 74, 24, C_BORDER);
-    draw_text(r, 473, 16, "EXPORT.", C_TEXT, 1);
+    /* 4. Save... button */
+    fill_rect(r, 394, 8, 76, 24, C_ACCENT);
+    draw_rect(r, 394, 8, 76, 24, C_BORDER);
+    draw_text(r, 404, 16, "SAVE...", C_TEXT, 1);
 
     /* 6. Mode Switcher: PLAYER / ANALYSIS / CREATE (outlined + text-underlined) */
     const char *mnames[3] = {"PLAYER", "ANALYSIS", "CREATE"};
@@ -2139,12 +2173,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
         fill_rect(r, dx, dy, dw, 36, C_PANEL);
         draw_rect(r, dx, dy, dw, 36, C_BORDER);
 
-        const char *stitle = gui->save_is_export
-            ? "EXPORT AUDIO / TUNE (.SID or .WAV)"
-            : (gui->save_is_listing
-                ? (gui->dis_is_script ? "SAVE SOUNDSCRIPT (.RSLAB)" : "SAVE 6502 DISASSEMBLY (.ASM)")
-                : "SAVE RACK SCRIPT (.RSLAB)");
-        draw_text(r, dx + 14, dy + 14, stitle, C_CYAN, 1);
+        draw_text(r, dx + 14, dy + 14, "SAVE FILE (FORMAT BY EXTENSION)", C_CYAN, 1);
 
         fill_rect(r, dx + dw - 34, dy + 8, 24, 22, C_ACCENT);
         draw_rect(r, dx + dw - 34, dy + 8, 24, 22, C_BORDER);
@@ -2165,21 +2194,11 @@ void gui_render(GuiState *gui, CliContext *cli) {
         snprintf(fdisp, sizeof(fdisp), "%s_", gui->save_filename);
         draw_text(r, dx + 26, dy + 103, fdisp, C_TEXT, 1);
 
-        if (gui->save_is_export) {
-            draw_text(r, dx + 18, dy + 140, "FORMAT:", C_DIM, 1);
-            bool is_sid = (gui->export_format == 0);
-            fill_rect(r, dx + 130, dy + 132, 90, 24, is_sid ? (Color){40, 110, 80, 255} : C_BG);
-            draw_rect(r, dx + 130, dy + 132, 90, 24, is_sid ? C_GREEN : C_BORDER);
-            draw_text(r, dx + 152, dy + 140, ".SID", is_sid ? C_TEXT : C_DIM, 1);
-
-            fill_rect(r, dx + 228, dy + 132, 90, 24, !is_sid ? (Color){40, 110, 80, 255} : C_BG);
-            draw_rect(r, dx + 228, dy + 132, 90, 24, !is_sid ? C_GREEN : C_BORDER);
-            draw_text(r, dx + 250, dy + 140, ".WAV", !is_sid ? C_TEXT : C_DIM, 1);
-        }
+        draw_text(r, dx + 18, dy + 138, "Extensions: .rslab (script), .sid (PSID v2), .wav (audio), .asm (6502)", C_DIM, 1);
 
         fill_rect(r, dx + dw - 196, dy + dh - 38, 88, 26, (Color){24, 95, 55, 255});
         draw_rect(r, dx + dw - 196, dy + dh - 38, 88, 26, C_GREEN);
-        draw_text(r, dx + dw - 178, dy + dh - 29, gui->save_is_export ? "EXPORT" : "SAVE", C_TEXT, 1);
+        draw_text(r, dx + dw - 172, dy + dh - 29, "SAVE", C_TEXT, 1);
 
         fill_rect(r, dx + dw - 100, dy + dh - 38, 84, 26, C_ACCENT);
         draw_rect(r, dx + dw - 100, dy + dh - 38, 84, 26, C_BORDER);
@@ -2335,6 +2354,34 @@ void gui_render(GuiState *gui, CliContext *cli) {
         fill_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_ACCENT);
         draw_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_BORDER);
         draw_text(r, dx + dw - 78, dy + dh - 28, "CLOSE", C_TEXT, 1);
+    }
+
+    /* 13. Modal Overwrite Confirmation Dialog */
+    if (gui->confirm_overwrite_open) {
+        const int dx = 220, dy = 240, dw = 600, dh = 160;
+        fill_rect(r, dx, dy, dw, dh, (Color){28, 22, 42, 255});
+        draw_rect(r, dx, dy, dw, dh, C_AMBER);
+        fill_rect(r, dx, dy, dw, 36, C_PANEL);
+        draw_rect(r, dx, dy, dw, 36, C_BORDER);
+        draw_text(r, dx + 14, dy + 14, "CONFIRM OVERWRITE", C_AMBER, 1);
+
+        fill_rect(r, dx + dw - 34, dy + 8, 24, 22, C_ACCENT);
+        draw_rect(r, dx + dw - 34, dy + 8, 24, 22, C_BORDER);
+        draw_text(r, dx + dw - 26, dy + 15, "X", C_TEXT, 1);
+
+        char msg[128];
+        const char *bn = strrchr(gui->confirm_overwrite_path, '/');
+        snprintf(msg, sizeof(msg), "File already exists: %.44s", bn ? (bn + 1) : gui->confirm_overwrite_path);
+        draw_text(r, dx + 20, dy + 56, msg, C_TEXT, 1);
+        draw_text(r, dx + 20, dy + 78, "Overwrite existing file?", C_DIM, 1);
+
+        fill_rect(r, dx + dw - 216, dy + dh - 38, 108, 26, (Color){140, 45, 45, 255});
+        draw_rect(r, dx + dw - 216, dy + dh - 38, 108, 26, C_AMBER);
+        draw_text(r, dx + dw - 198, dy + dh - 29, "OVERWRITE", C_TEXT, 1);
+
+        fill_rect(r, dx + dw - 100, dy + dh - 38, 84, 26, C_ACCENT);
+        draw_rect(r, dx + dw - 100, dy + dh - 38, 84, 26, C_BORDER);
+        draw_text(r, dx + dw - 82, dy + dh - 29, "CANCEL", C_TEXT, 1);
     }
 
     SDL_RenderPresent(r);

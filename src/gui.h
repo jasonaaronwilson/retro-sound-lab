@@ -59,6 +59,8 @@ typedef struct {
     int  export_format;     /* 0=.sid, 1=.wav */
     char save_dir[512];
     char save_filename[128];
+    bool confirm_overwrite_open;
+    char confirm_overwrite_path[768];
 
     /* Modal Rack Configuration & Memory Layout popup */
     bool          rack_dialog_open;
