@@ -9,7 +9,7 @@
 #include <strings.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 43
+#define RETRO_SOUND_LAB_VERSION 44
 
 typedef struct {
     SoundRack *rack;
@@ -51,11 +51,17 @@ int main(int argc, char *argv[]) {
         char err[160] = {0};
         size_t alen = strlen(argv[1]);
         if (alen > 4 && strcasecmp(argv[1] + alen - 4, ".sid") == 0) {
+            fileio_read_bytes(argv[1], &script->sid_raw, &script->sid_raw_len);
+            if (script->sid_raw) {
+                SidFileInfo hinfo = {0};
+                sidfile_inspect_header(script->sid_raw, script->sid_raw_len, &hinfo,
+                                       &script->sid_header_report,
+                                       script->sid_warning, sizeof(script->sid_warning));
+            }
             char *rslab_txt = NULL;
             SidFileInfo info;
             Cpu6502Stats *stats = (Cpu6502Stats *)calloc(1, sizeof(Cpu6502Stats));
             if (sidfile_import_auto_to_rslab(argv[1], 0, 60, &rslab_txt, &info, stats, err, sizeof(err))) {
-                fileio_read_bytes(argv[1], &script->sid_raw, &script->sid_raw_len);
                 script->sid_stats = stats;
                 if (script_parse_text(script, &rack, rslab_txt, err, sizeof(err))) {
                     script->script_text = rslab_txt;

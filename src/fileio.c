@@ -1041,3 +1041,181 @@ bool fileio_read_bytes(const char *path, uint8_t **out_buf, size_t *out_len) {
     *out_len = (size_t)sz;
     return true;
 }
+
+static void append_warn(char *warn_buf, int warn_len, const char *msg) {
+    if (!warn_buf || warn_len <= 0 || !msg || !msg[0]) return;
+    size_t cur = strlen(warn_buf);
+    if (cur == 0) {
+        snprintf(warn_buf, (size_t)warn_len, "%s", msg);
+    } else if (cur + 3 + strlen(msg) < (size_t)warn_len) {
+        snprintf(warn_buf + cur, (size_t)warn_len - cur, " | %s", msg);
+    }
+}
+
+static const char *sid_clock_name(int c) {
+    switch (c & 3) {
+        case 1: return "PAL (50 Hz)";
+        case 2: return "NTSC (60 Hz)";
+        case 3: return "PAL & NTSC";
+        default: return "Unknown";
+    }
+}
+
+static const char *sid_model_name(int m) {
+    switch (m & 3) {
+        case 1: return "MOS 6581";
+        case 2: return "MOS 8580";
+        case 3: return "6581 & 8580";
+        default: return "Unknown";
+    }
+}
+
+bool sidfile_inspect_header(
+    const uint8_t *buf,
+    size_t len,
+    SidFileInfo *out_info,
+    char **out_report,
+    char *warn_buf,
+    int warn_len
+) {
+    if (out_report) *out_report = NULL;
+    if (warn_buf && warn_len > 0) warn_buf[0] = '\0';
+    if (out_info) memset(out_info, 0, sizeof(*out_info));
+
+    StrBuf sb = {0};
+    if (!buf || len < 0x76) {
+        append_warn(warn_buf, warn_len, "File too small for SID header (< 0x76 bytes)");
+        sb_appendf(&sb, "MALFORMED SID FILE: size=%zu bytes (minimum header is 118 bytes)\n", len);
+        if (out_report) *out_report = sb.data;
+        else free(sb.data);
+        return false;
+    }
+
+    char magic[5] = {0};
+    memcpy(magic, buf, 4);
+    bool is_psid = (memcmp(buf, "PSID", 4) == 0);
+    bool is_rsid = (memcmp(buf, "RSID", 4) == 0);
+    if (!is_psid && !is_rsid) {
+        append_warn(warn_buf, warn_len, "Invalid magic (expected PSID or RSID)");
+    }
+
+    uint16_t version    = be16(buf + 0x04);
+    uint16_t data_off   = be16(buf + 0x06);
+    uint16_t load_addr  = be16(buf + 0x08);
+    uint16_t init_addr  = be16(buf + 0x0A);
+    uint16_t play_addr  = be16(buf + 0x0C);
+    uint16_t songs      = be16(buf + 0x0E);
+    uint16_t start_song = be16(buf + 0x10);
+    uint32_t speed      = ((uint32_t)be16(buf + 0x12) << 16) | be16(buf + 0x14);
+
+    char name[33] = {0}, author[33] = {0}, released[33] = {0};
+    memcpy(name, buf + 0x16, 32);
+    memcpy(author, buf + 0x36, 32);
+    memcpy(released, buf + 0x56, 32);
+
+    if (version < 1 || version > 4) {
+        append_warn(warn_buf, warn_len, "Unknown SID version");
+    }
+    if (is_rsid && version < 2) {
+        append_warn(warn_buf, warn_len, "RSID requires version >= 2");
+    }
+    if ((version == 1 && data_off != 0x0076) || (version >= 2 && data_off != 0x007C)) {
+        append_warn(warn_buf, warn_len, "Non-standard dataOffset");
+    }
+    if (data_off >= len) {
+        append_warn(warn_buf, warn_len, "Corrupt dataOffset (>= file size)");
+    }
+    if (songs < 1 || songs > 256) {
+        append_warn(warn_buf, warn_len, "Invalid song count (expected 1..256)");
+    }
+    if (start_song < 1 || (songs >= 1 && start_song > songs)) {
+        append_warn(warn_buf, warn_len, "startSong out of range");
+    }
+
+    uint16_t eff_load = load_addr;
+    size_t plen = (data_off < len) ? (len - data_off) : 0;
+    if (load_addr == 0 && data_off + 2 <= len) {
+        eff_load = (uint16_t)buf[data_off] | ((uint16_t)buf[data_off + 1] << 8);
+        plen -= 2;
+    } else if (load_addr == 0 && data_off < len) {
+        append_warn(warn_buf, warn_len, "Truncated 2-byte loadAddress in payload");
+    }
+    uint16_t eff_init = (init_addr != 0) ? init_addr : eff_load;
+
+    if (is_rsid) {
+        if (load_addr != 0) append_warn(warn_buf, warn_len, "RSID must have header loadAddress=0");
+        if (eff_load < 0x07E8) append_warn(warn_buf, warn_len, "RSID loadAddress < $07E8");
+        if (play_addr != 0) append_warn(warn_buf, warn_len, "RSID must have playAddress=0");
+        if (speed != 0) append_warn(warn_buf, warn_len, "RSID must have speed=0");
+        if (eff_init != 0 && (eff_init < 0x07E8 || (eff_init >= 0xA000 && eff_init <= 0xBFFF) || eff_init >= 0xD000)) {
+            append_warn(warn_buf, warn_len, "RSID initAddress points to invalid/ROM area");
+        }
+    }
+    if (play_addr == 0) {
+        append_warn(warn_buf, warn_len, "playAddress=0 (IRQ/CIA timer driven, not emulated)");
+    }
+    if ((size_t)eff_load + plen > 65536) {
+        append_warn(warn_buf, warn_len, "Payload overflows 64KB C64 RAM");
+    }
+
+    uint16_t flags = 0;
+    uint16_t sid2_addr = 0, sid3_addr = 0;
+    if (version >= 2 && len >= 0x7C) {
+        flags = be16(buf + 0x76);
+        if (flags & 0x01) append_warn(warn_buf, warn_len, "MUS player format (no 6502 code)");
+        if (flags & 0x02) {
+            append_warn(warn_buf, warn_len, is_rsid ? "C64 BASIC flag set" : "PlaySID-specific sample hacks");
+            if (is_rsid && init_addr != 0) append_warn(warn_buf, warn_len, "RSID BASIC flag requires initAddress=0");
+        }
+        uint8_t s2 = buf[0x7A];
+        if ((s2 >= 0x42 && s2 <= 0x7E) || (s2 >= 0xE0 && s2 <= 0xFE)) {
+            sid2_addr = (uint16_t)(0xD000 | ((uint16_t)s2 << 4));
+        }
+        uint8_t s3 = buf[0x7B];
+        if (version >= 4 && ((s3 >= 0x42 && s3 <= 0x7E) || (s3 >= 0xE0 && s3 <= 0xFE))) {
+            sid3_addr = (uint16_t)(0xD000 | ((uint16_t)s3 << 4));
+        }
+    }
+
+    if (out_info) {
+        memcpy(out_info->magic, magic, 4);
+        out_info->version = version;
+        out_info->songs = songs;
+        out_info->start_song = start_song;
+        memcpy(out_info->name, name, 32);
+        memcpy(out_info->author, author, 32);
+        memcpy(out_info->released, released, 32);
+        out_info->is_ntsc = ((flags >> 2) & 0x03) == 2;
+        out_info->second_sid_addr = sid2_addr;
+    }
+
+    sb_appendf(&sb, "Magic:       %s (v%u)   File Size: %zu bytes\n", magic[0] ? magic : "????", version, len);
+    sb_appendf(&sb, "Title:       %s\n", name[0] ? name : "(none)");
+    sb_appendf(&sb, "Author:      %s\n", author[0] ? author : "(none)");
+    sb_appendf(&sb, "Released:    %s\n\n", released[0] ? released : "(none)");
+    sb_appendf(&sb, "DataOffset:  $%04X (%u)\n", data_off, data_off);
+    sb_appendf(&sb, "LoadAddr:    $%04X (effective $%04X, payload %zu bytes)\n", load_addr, eff_load, plen);
+    sb_appendf(&sb, "InitAddr:    $%04X (effective $%04X)\n", init_addr, eff_init);
+    sb_appendf(&sb, "PlayAddr:    $%04X%s\n", play_addr, play_addr == 0 ? " (IRQ/Timer)" : "");
+    sb_appendf(&sb, "Songs:       %u (startSong: %u)\n", songs, start_song);
+    sb_appendf(&sb, "Speed Mask:  $%08X (song 1: %s)\n", speed, (speed & 1) ? "CIA 60Hz" : "VBI");
+
+    if (version >= 2 && len >= 0x7C) {
+        sb_appendf(&sb, "\nFlags ($%04X):\n", flags);
+        sb_appendf(&sb, "  Format:    %s\n", (flags & 1) ? "Compute! Sidplayer MUS" : "Built-in 6502 player");
+        sb_appendf(&sb, "  Compat:    %s\n",
+                   (flags & 2) ? (is_rsid ? "C64 BASIC" : "PlaySID-specific") : "C64 compatible");
+        sb_appendf(&sb, "  Clock:     %s\n", sid_clock_name((flags >> 2) & 3));
+        sb_appendf(&sb, "  SID 1:     %s ($D400)\n", sid_model_name((flags >> 4) & 3));
+        if (version >= 3) {
+            sb_appendf(&sb, "  SID 2:     %s ($%04X)\n", sid_model_name((flags >> 6) & 3), sid2_addr);
+        }
+        if (version >= 4) {
+            sb_appendf(&sb, "  SID 3:     %s ($%04X)\n", sid_model_name((flags >> 8) & 3), sid3_addr);
+        }
+    }
+
+    if (out_report) *out_report = sb.data;
+    else free(sb.data);
+    return (warn_buf == NULL || warn_buf[0] == '\0');
+}

@@ -218,6 +218,32 @@ static void test_sid_roundtrip_and_disasm(void) {
     free(rack);
 }
 
+static void test_sid_header_inspector(void) {
+    uint8_t bad[16] = "NOTASIDFILE1234";
+    char *rep = NULL;
+    char warn[256] = {0};
+    assert(!sidfile_inspect_header(bad, sizeof(bad), NULL, &rep, warn, sizeof(warn)));
+    assert(rep != NULL && warn[0] != '\0');
+    free(rep);
+
+    uint8_t rsid[0x80];
+    memset(rsid, 0, sizeof(rsid));
+    memcpy(rsid, "RSID", 4);
+    rsid[0x05] = 2;       /* version 2 */
+    rsid[0x07] = 0x7C;    /* dataOffset */
+    rsid[0x0F] = 1;       /* songs = 1 */
+    rsid[0x11] = 1;       /* startSong = 1 */
+    rsid[0x77] = 0x16;    /* PAL + 6581 + BASIC flag */
+    rsid[0x7C] = 0x01;    /* LE load = $0801 */
+    rsid[0x7D] = 0x08;
+    SidFileInfo info;
+    assert(!sidfile_inspect_header(rsid, sizeof(rsid), &info, &rep, warn, sizeof(warn)));
+    assert(strstr(warn, "playAddress=0") != NULL);
+    assert(strstr(warn, "C64 BASIC") != NULL);
+    assert(strstr(rep, "RSID (v2)") != NULL);
+    free(rep);
+}
+
 int main(void) {
     printf("Running retro-sound-lab test suite...\n");
     RUN_TEST(test_sid_synth_and_silence);
@@ -225,6 +251,7 @@ int main(void) {
     RUN_TEST(test_cpu6502_stats_and_exec);
     RUN_TEST(test_examples_and_cycle_script);
     RUN_TEST(test_sid_roundtrip_and_disasm);
+    RUN_TEST(test_sid_header_inspector);
     printf("All %d tests passed.\n", tests_run);
     return 0;
 }

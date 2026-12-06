@@ -94,4 +94,18 @@ bool sidfile_export_wav(
 /* Read raw file bytes into a malloc'd buffer */
 bool fileio_read_bytes(const char *path, uint8_t **out_buf, size_t *out_len);
 
+/*
+ * Inspect raw .sid bytes and format a human-readable header report (*out_report,
+ * caller must free) plus a concise warning string in warn_buf if malformed or
+ * using unemulated features (e.g. RSID/IRQ, MUS, BASIC, overflow).
+ */
+bool sidfile_inspect_header(
+    const uint8_t *buf,
+    size_t len,
+    SidFileInfo *out_info,
+    char **out_report,
+    char *warn_buf,
+    int warn_len
+);
+
 #endif /* FILEIO_H */

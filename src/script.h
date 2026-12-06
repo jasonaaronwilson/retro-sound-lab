@@ -111,6 +111,8 @@ typedef struct {
     int           sid_songs;
     int           sid_current_song;
     bool          sid_is_ntsc;
+    char         *sid_header_report;
+    char          sid_warning[256];
 } SoundScript;
 
 void script_init(SoundScript *sc);

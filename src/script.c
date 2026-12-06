@@ -10,6 +10,7 @@ void script_init(SoundScript *sc) {
     free(sc->sid_raw);
     free(sc->sid_stats);
     free(sc->script_text);
+    free(sc->sid_header_report);
     free(sc->blocks);
     memset(sc, 0, sizeof(*sc));
     sc->bpm = 120.0;
@@ -22,6 +23,7 @@ bool script_clone(SoundScript *dst, const SoundScript *src) {
     dst->sid_raw_len = 0;
     dst->sid_stats = NULL;
     dst->script_text = NULL;
+    dst->sid_header_report = NULL;
     dst->blocks = NULL;
     dst->cap_blocks = 0;
     if (src->num_blocks > 0 && src->blocks) {

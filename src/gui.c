@@ -624,6 +624,27 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         return true;
     }
 
+    /* Modal SID Header & Warning dialog */
+    if (gui->hdr_dialog_open) {
+        const int dx = 140, dy = 80, dw = 760, dh = 580;
+        if (ev->type == SDL_KEYDOWN) {
+            SDL_Keycode sym = ev->key.keysym.sym;
+            if (sym == SDLK_ESCAPE || sym == SDLK_RETURN) {
+                gui->hdr_dialog_open = false;
+            }
+            return true;
+        }
+        if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
+            int mx = ev->button.x, my = ev->button.y;
+            if (!pt_in(mx, my, dx, dy, dw, dh) ||
+                pt_in(mx, my, dx + dw - 34, dy + 8, 24, 22) ||
+                pt_in(mx, my, dx + dw - 100, dy + dh - 36, 84, 24)) {
+                gui->hdr_dialog_open = false;
+            }
+        }
+        return true;
+    }
+
     /* Modal Rack Configuration & Memory Layout dialog */
     if (gui->rack_dialog_open) {
         const int dx = 140, dy = 90, dw = 760, dh = 560;
@@ -1016,6 +1037,19 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (pt_in(mx, my, 622, 8, 78, 24)) { gui->mode = GUI_MODE_CREATE; return true; }
         if (pt_in(mx, my, 706, 8, 64, 24)) { gui->rack_dialog_open = true; return true; }
 
+        /* 5. SID Header & Warning button */
+        if (pt_in(mx, my, 778, 8, 68, 24)) {
+            SDL_LockMutex(cli->lock);
+            bool has_hdr = (cli->script->sid_header_report != NULL || cli->script->sid_warning[0] != '\0');
+            SDL_UnlockMutex(cli->lock);
+            if (has_hdr) {
+                gui->hdr_dialog_open = true;
+            } else {
+                snprintf(gui->status_msg, sizeof(gui->status_msg), "Load a .sid file first to view its header.");
+            }
+            return true;
+        }
+
         /* Vol - / + */
         if (pt_in(mx, my, 960, 8, 24, 24)) {
             SDL_LockMutex(cli->lock);
@@ -1404,6 +1438,22 @@ void gui_render(GuiState *gui, CliContext *cli) {
     fill_rect(r, 706, 8, 64, 24, C_ACCENT);
     draw_rect(r, 706, 8, 64, 24, C_CYAN);
     draw_text(r, 722, 16, "RACK", C_CYAN, 1);
+
+    /* 5. SID Header / Malformed Warning indicator button */
+    bool has_hdr = false, has_warn = false;
+    SDL_LockMutex(cli->lock);
+    has_hdr = (cli->script->sid_header_report != NULL);
+    has_warn = (cli->script->sid_warning[0] != '\0');
+    SDL_UnlockMutex(cli->lock);
+    if (has_warn) {
+        fill_rect(r, 778, 8, 68, 24, (Color){155, 50, 28, 255});
+        draw_rect(r, 778, 8, 68, 24, C_AMBER);
+        draw_text(r, 792, 16, "WARN!", C_AMBER, 1);
+    } else {
+        fill_rect(r, 778, 8, 68, 24, has_hdr ? C_ACCENT : C_BG);
+        draw_rect(r, 778, 8, 68, 24, has_hdr ? C_CYAN : C_BORDER);
+        draw_text(r, 799, 16, "HDR", has_hdr ? C_CYAN : C_DIM, 1);
+    }
 
     /* Volume */
     char vbuf[24];
@@ -2375,6 +2425,75 @@ void gui_render(GuiState *gui, CliContext *cli) {
         fill_rect(r, dx + dw - 100, dy + dh - 38, 84, 26, C_ACCENT);
         draw_rect(r, dx + dw - 100, dy + dh - 38, 84, 26, C_BORDER);
         draw_text(r, dx + dw - 82, dy + dh - 29, "CANCEL", C_TEXT, 1);
+    }
+
+    /* 14. Modal SID Header & Malformed-Warning Dialog */
+    if (gui->hdr_dialog_open) {
+        const int dx = 140, dy = 80, dw = 760, dh = 580;
+        char warn_copy[256] = {0};
+        char *rep_copy = NULL;
+        SDL_LockMutex(cli->lock);
+        snprintf(warn_copy, sizeof(warn_copy), "%s", cli->script->sid_warning);
+        if (cli->script->sid_header_report) {
+            rep_copy = strdup(cli->script->sid_header_report);
+        }
+        SDL_UnlockMutex(cli->lock);
+
+        fill_rect(r, dx, dy, dw, dh, (Color){22, 24, 46, 255});
+        draw_rect(r, dx, dy, dw, dh, warn_copy[0] ? C_AMBER : C_CYAN);
+        fill_rect(r, dx, dy, dw, 36, C_PANEL);
+        draw_rect(r, dx, dy, dw, 36, C_BORDER);
+        draw_text(r, dx + 14, dy + 14,
+                  warn_copy[0] ? "SID HEADER & WARNINGS" : "SID HEADER INSPECTOR",
+                  warn_copy[0] ? C_AMBER : C_CYAN, 1);
+
+        fill_rect(r, dx + dw - 34, dy + 8, 24, 22, C_ACCENT);
+        draw_rect(r, dx + dw - 34, dy + 8, 24, 22, C_BORDER);
+        draw_text(r, dx + dw - 26, dy + 15, "X", C_TEXT, 1);
+
+        /* Warning / Status banner */
+        fill_rect(r, dx + 16, dy + 44, dw - 32, 46,
+                  warn_copy[0] ? (Color){65, 25, 25, 255} : (Color){20, 55, 38, 255});
+        draw_rect(r, dx + 16, dy + 44, dw - 32, 46, warn_copy[0] ? C_AMBER : C_GREEN);
+        if (warn_copy[0]) {
+            char w1[96], w2[96];
+            snprintf(w1, sizeof(w1), "WARNING: %.78s", warn_copy);
+            draw_text(r, dx + 26, dy + 52, w1, C_AMBER, 1);
+            if (strlen(warn_copy) > 78) {
+                snprintf(w2, sizeof(w2), "         %.78s", warn_copy + 78);
+                draw_text(r, dx + 26, dy + 70, w2, C_AMBER, 1);
+            }
+        } else {
+            draw_text(r, dx + 26, dy + 62, "OK: Valid PSID/RSID header (no warnings detected).", C_GREEN, 1);
+        }
+
+        /* Human-readable header lines */
+        fill_rect(r, dx + 16, dy + 98, dw - 32, dh - 144, C_BG);
+        draw_rect(r, dx + 16, dy + 98, dw - 32, dh - 144, C_BORDER);
+        if (rep_copy) {
+            const char *p = rep_copy;
+            int ry = dy + 108;
+            while (*p && ry < dy + dh - 56) {
+                const char *nl = strchr(p, '\n');
+                size_t len = nl ? (size_t)(nl - p) : strlen(p);
+                char lbuf[128];
+                if (len >= sizeof(lbuf)) len = sizeof(lbuf) - 1;
+                memcpy(lbuf, p, len);
+                lbuf[len] = '\0';
+                if (lbuf[0]) {
+                    Color lc = (lbuf[0] == ' ') ? C_TEXT : ((strncmp(lbuf, "Flags", 5) == 0) ? C_CYAN : C_AMBER);
+                    draw_text(r, dx + 28, ry, lbuf, lc, 1);
+                }
+                ry += 16;
+                if (!nl) break;
+                p = nl + 1;
+            }
+            free(rep_copy);
+        }
+
+        fill_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_ACCENT);
+        draw_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_BORDER);
+        draw_text(r, dx + dw - 78, dy + dh - 28, "CLOSE", C_TEXT, 1);
     }
 
     SDL_RenderPresent(r);

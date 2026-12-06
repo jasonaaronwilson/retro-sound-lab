@@ -423,6 +423,17 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         if (argc >= 3) parse_num(argv[2], &song);
         if (argc >= 4) parse_num(argv[3], &secs);
 
+        uint8_t *raw_bytes = NULL;
+        size_t raw_len = 0;
+        fileio_read_bytes(argv[1], &raw_bytes, &raw_len);
+
+        char *hdr_rep = NULL;
+        char hdr_warn[256] = {0};
+        SidFileInfo hdr_info = {0};
+        if (raw_bytes) {
+            sidfile_inspect_header(raw_bytes, raw_len, &hdr_info, &hdr_rep, hdr_warn, sizeof(hdr_warn));
+        }
+
         char *rslab_txt = NULL;
         SidFileInfo info;
         Cpu6502Stats *stats = (Cpu6502Stats *)calloc(1, sizeof(Cpu6502Stats));
@@ -432,13 +443,26 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
             : sidfile_import_auto_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, stats, err, sizeof(err));
         if (!imported) {
             free(stats);
+            if (raw_bytes) {
+                SDL_LockMutex(ctx->lock);
+                script_stop_demo(ctx->script, ctx->rack);
+                script_init(ctx->script);
+                ctx->script->sid_raw = raw_bytes;
+                ctx->script->sid_raw_len = raw_len;
+                ctx->script->sid_header_report = hdr_rep;
+                snprintf(ctx->script->sid_warning, sizeof(ctx->script->sid_warning), "%s%s%s",
+                         err, hdr_warn[0] ? " | " : "", hdr_warn);
+                snprintf(ctx->script->filename, sizeof(ctx->script->filename), "%s", argv[1]);
+                snprintf(ctx->script->title, sizeof(ctx->script->title), "%s",
+                         hdr_info.name[0] ? hdr_info.name : argv[1]);
+                ctx->script->doc_gen++;
+                SDL_UnlockMutex(ctx->lock);
+            } else {
+                free(hdr_rep);
+            }
             if (out_buf) snprintf(out_buf, out_len, "SID error: %s", err);
             return true;
         }
-
-        uint8_t *raw_bytes = NULL;
-        size_t raw_len = 0;
-        fileio_read_bytes(argv[1], &raw_bytes, &raw_len);
 
         SDL_LockMutex(ctx->lock);
         script_stop_demo(ctx->script, ctx->rack);
@@ -446,6 +470,8 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         ctx->script->sid_raw = raw_bytes;
         ctx->script->sid_raw_len = raw_len;
         ctx->script->sid_stats = stats;
+        ctx->script->sid_header_report = hdr_rep;
+        snprintf(ctx->script->sid_warning, sizeof(ctx->script->sid_warning), "%s", hdr_warn);
         snprintf(ctx->script->filename, sizeof(ctx->script->filename), "%s", argv[1]);
         snprintf(ctx->script->title, sizeof(ctx->script->title), "%s", info.name[0] ? info.name : argv[1]);
         snprintf(ctx->script->sid_author, sizeof(ctx->script->sid_author), "%s", info.author);

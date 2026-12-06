@@ -65,6 +65,9 @@ typedef struct {
     /* Modal Rack Configuration & Memory Layout popup */
     bool          rack_dialog_open;
 
+    /* Modal SID Header & Malformed-Warning popup */
+    bool          hdr_dialog_open;
+
     /* Modal 6502 disassembly / SoundScript viewer dialog & docked Analysis panes */
     bool          dis_dialog_open;
     bool          dis_is_script;
