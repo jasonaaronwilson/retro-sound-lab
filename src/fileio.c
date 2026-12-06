@@ -546,6 +546,28 @@ bool sidfile_import_cycles_to_rslab(
         return false;
     }
 
+    /* Group nearby intra-frame writes (default 256 cycles) unless a register is rewritten */
+    uint64_t grp_window = 256;
+    const char *wenv = getenv("RSLAB_CYCLE_WINDOW");
+    if (wenv && wenv[0]) {
+        long w = strtol(wenv, NULL, 10);
+        if (w >= 0) grp_window = (uint64_t)w;
+    }
+    if (cap.count > 0 && grp_window > 0) {
+        uint64_t grp_cyc = cap.events[0].cycle;
+        bool seen_reg[2][25];
+        memset(seen_reg, 0, sizeof(seen_reg));
+        for (int k = 0; k < cap.count; k++) {
+            CycleWriteEvent *ev = &cap.events[k];
+            if (ev->cycle - grp_cyc > grp_window || seen_reg[ev->chip][ev->reg]) {
+                grp_cyc = ev->cycle;
+                memset(seen_reg, 0, sizeof(seen_reg));
+            }
+            seen_reg[ev->chip][ev->reg] = true;
+            ev->cycle = grp_cyc;
+        }
+    }
+
     StrBuf sb = {0};
     sb_appendf(&sb, "// Converted from HVSC %s v%u (cycle-exact NOP/MOV stream)\n", info.magic, info.version);
     sb_appendf(&sb, "// Title:    %s\n", info.name);
