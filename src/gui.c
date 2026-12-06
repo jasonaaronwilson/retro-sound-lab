@@ -591,6 +591,48 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         return true;
     }
 
+    /* Modal Rack Configuration & Memory Layout dialog */
+    if (gui->rack_dialog_open) {
+        const int dx = 140, dy = 90, dw = 760, dh = 560;
+        if (ev->type == SDL_KEYDOWN) {
+            SDL_Keycode sym = ev->key.keysym.sym;
+            if (sym == SDLK_ESCAPE || sym == SDLK_RETURN) {
+                gui->rack_dialog_open = false;
+            }
+            return true;
+        }
+        if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
+            int mx = ev->button.x, my = ev->button.y;
+            if (!pt_in(mx, my, dx, dy, dw, dh) ||
+                pt_in(mx, my, dx + dw - 34, dy + 8, 24, 22) ||
+                pt_in(mx, my, dx + dw - 100, dy + dh - 36, 84, 24)) {
+                gui->rack_dialog_open = false;
+                return true;
+            }
+            if (pt_in(mx, my, dx + 16, dy + 48, 190, 24)) {
+                cycle_rack_preset(gui, cli);
+                return true;
+            }
+            if (pt_in(mx, my, dx + 216, dy + 48, 128, 24)) {
+                SDL_LockMutex(cli->lock);
+                bool next = !cli->rack->stereo;
+                rack_set_stereo(cli->rack, next);
+                SDL_UnlockMutex(cli->lock);
+                snprintf(gui->status_msg, sizeof(gui->status_msg), "Stereo: %s", next ? "ON" : "OFF");
+                return true;
+            }
+            if (pt_in(mx, my, dx + 354, dy + 48, 110, 24)) {
+                SDL_LockMutex(cli->lock);
+                cli->script->running = false;
+                rack_reset(cli->rack);
+                SDL_UnlockMutex(cli->lock);
+                snprintf(gui->status_msg, sizeof(gui->status_msg), "Sound rack reset.");
+                return true;
+            }
+        }
+        return true;
+    }
+
     /* Modal save / export dialog */
     if (gui->save_dialog_open) {
         const int dx = 180, dy = 180, dw = 680, dh = 230;
@@ -884,7 +926,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
 
         /* 1. Load... dialog button */
-        if (pt_in(mx, my, 156, 8, 86, 24)) {
+        if (pt_in(mx, my, 156, 8, 76, 24)) {
             gui->load_dialog_open = true;
             gui->pick_dir_mode = false;
             browser_scan_dir(gui, gui->browser_dir[0] ? gui->browser_dir : ".");
@@ -892,7 +934,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
 
         /* 2. Play / Pause button */
-        if (pt_in(mx, my, 250, 8, 86, 24)) {
+        if (pt_in(mx, my, 238, 8, 76, 24)) {
             SDL_LockMutex(cli->lock);
             if (!cli->script->loaded) {
                 script_start_demo_for_rack(cli->script, cli->rack);
@@ -908,24 +950,14 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        /* 3. Rack / Chip cycle button */
-        if (pt_in(mx, my, 344, 8, 150, 24)) {
-            cycle_rack_preset(gui, cli);
+        /* 3. Rack configuration & memory map popup */
+        if (pt_in(mx, my, 322, 8, 64, 24)) {
+            gui->rack_dialog_open = true;
             return true;
         }
 
-        /* 4. Stereo button */
-        if (pt_in(mx, my, 502, 8, 115, 24)) {
-            SDL_LockMutex(cli->lock);
-            bool next = !cli->rack->stereo;
-            rack_set_stereo(cli->rack, next);
-            SDL_UnlockMutex(cli->lock);
-            snprintf(gui->status_msg, sizeof(gui->status_msg), "Stereo: %s", next ? "ON" : "OFF");
-            return true;
-        }
-
-        /* 5. Save (.rslab) button */
-        if (pt_in(mx, my, 625, 8, 60, 24)) {
+        /* 4. Save (.rslab) button */
+        if (pt_in(mx, my, 394, 8, 64, 24)) {
             gui->save_dialog_open = true;
             gui->save_is_export = false;
             gui->save_is_listing = false;
@@ -933,8 +965,8 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        /* 6. Export (.sid / .wav) button */
-        if (pt_in(mx, my, 691, 8, 70, 24)) {
+        /* 5. Export (.sid / .wav) button */
+        if (pt_in(mx, my, 464, 8, 74, 24)) {
             gui->save_dialog_open = true;
             gui->save_is_export = true;
             gui->save_is_listing = false;
@@ -943,10 +975,10 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        /* 7. Workspace Mode Switcher: PLAY / ANLY / CRE */
-        if (pt_in(mx, my, 767, 8, 38, 24)) { gui->mode = GUI_MODE_PLAYER; return true; }
-        if (pt_in(mx, my, 807, 8, 38, 24)) { gui->mode = GUI_MODE_ANALYSIS; return true; }
-        if (pt_in(mx, my, 847, 8, 38, 24)) { gui->mode = GUI_MODE_CREATE; return true; }
+        /* 6. Workspace Mode Switcher: PLAYER / ANALYSIS / CREATE */
+        if (pt_in(mx, my, 570, 8, 78, 24)) { gui->mode = GUI_MODE_PLAYER; return true; }
+        if (pt_in(mx, my, 654, 8, 92, 24)) { gui->mode = GUI_MODE_ANALYSIS; return true; }
+        if (pt_in(mx, my, 752, 8, 78, 24)) { gui->mode = GUI_MODE_CREATE; return true; }
 
         /* Vol - / + */
         if (pt_in(mx, my, 960, 8, 24, 24)) {
@@ -1306,47 +1338,44 @@ void gui_render(GuiState *gui, CliContext *cli) {
     draw_text(r, 16, 12, "RETRO SOUND LAB", C_CYAN, 1);
 
     /* 1. Load... button */
-    fill_rect(r, 156, 8, 86, 24, C_ACCENT);
-    draw_rect(r, 156, 8, 86, 24, C_BORDER);
-    draw_text(r, 169, 16, "LOAD...", C_TEXT, 1);
+    fill_rect(r, 156, 8, 76, 24, C_ACCENT);
+    draw_rect(r, 156, 8, 76, 24, C_BORDER);
+    draw_text(r, 166, 16, "LOAD...", C_TEXT, 1);
 
     /* 2. Play / Pause button */
-    fill_rect(r, 250, 8, 86, 24, doc_running ? (Color){120, 35, 95, 255} : (Color){24, 95, 55, 255});
-    draw_rect(r, 250, 8, 86, 24, doc_running ? C_MAGENTA : C_GREEN);
-    draw_text(r, 267, 16, doc_running ? "PAUSE" : "PLAY", C_TEXT, 1);
+    fill_rect(r, 238, 8, 76, 24, doc_running ? (Color){120, 35, 95, 255} : (Color){24, 95, 55, 255});
+    draw_rect(r, 238, 8, 76, 24, doc_running ? C_MAGENTA : C_GREEN);
+    draw_text(r, 252, 16, doc_running ? "PAUSE" : "PLAY", C_TEXT, 1);
 
-    /* 3. Rack / Chip button */
-    char rbuf[32];
-    snprintf(rbuf, sizeof(rbuf), "%dx %s (%dCH)",
-             snap.num_chips, chip_type_name(snap.chips[0].type), total_v);
-    fill_rect(r, 344, 8, 150, 24, C_ACCENT);
-    draw_rect(r, 344, 8, 150, 24, C_CYAN);
-    draw_text(r, 354, 16, rbuf, C_TEXT, 1);
+    /* 3. Rack button */
+    fill_rect(r, 322, 8, 64, 24, C_ACCENT);
+    draw_rect(r, 322, 8, 64, 24, C_CYAN);
+    draw_text(r, 338, 16, "RACK", C_CYAN, 1);
 
-    /* 4. Stereo button */
-    fill_rect(r, 502, 8, 115, 24, stereo ? (Color){24, 95, 55, 255} : (Color){105, 75, 20, 255});
-    draw_rect(r, 502, 8, 115, 24, stereo ? C_GREEN : C_AMBER);
-    draw_text(r, 512, 16, stereo ? "STEREO: ON" : "STEREO: OFF", C_TEXT, 1);
+    /* 4. Save (.rslab) button */
+    fill_rect(r, 394, 8, 64, 24, C_ACCENT);
+    draw_rect(r, 394, 8, 64, 24, C_BORDER);
+    draw_text(r, 404, 16, "SAVE..", C_TEXT, 1);
 
-    /* 5. Save (.rslab) button */
-    fill_rect(r, 625, 8, 60, 24, C_ACCENT);
-    draw_rect(r, 625, 8, 60, 24, C_BORDER);
-    draw_text(r, 632, 16, "SAVE..", C_TEXT, 1);
+    /* 5. Export (.sid / .wav) button */
+    fill_rect(r, 464, 8, 74, 24, C_ACCENT);
+    draw_rect(r, 464, 8, 74, 24, C_BORDER);
+    draw_text(r, 473, 16, "EXPORT.", C_TEXT, 1);
 
-    /* 6. Export (.sid / .wav) button */
-    fill_rect(r, 691, 8, 70, 24, C_ACCENT);
-    draw_rect(r, 691, 8, 70, 24, C_BORDER);
-    draw_text(r, 698, 16, "EXPORT.", C_TEXT, 1);
-
-    /* 7. Mode Switcher: PLAY / ANLY / CRE */
-    const char *mnames[3] = {"PLAY", "ANLY", "CRE"};
-    const int mx_pos[3] = {767, 807, 847};
+    /* 6. Mode Switcher: PLAYER / ANALYSIS / CREATE (outlined + text-underlined) */
+    const char *mnames[3] = {"PLAYER", "ANALYSIS", "CREATE"};
+    const int mx_pos[3] = {570, 654, 752};
+    const int mw_val[3] = {78, 92, 78};
     for (int m = 0; m < 3; m++) {
         bool act = ((int)gui->mode == m);
         Color mc = (m == 0) ? C_GREEN : ((m == 1) ? C_AMBER : C_CYAN);
-        fill_rect(r, mx_pos[m], 8, 38, 24, act ? (Color){40, 75, 120, 255} : C_BG);
-        draw_rect(r, mx_pos[m], 8, 38, 24, act ? mc : C_BORDER);
-        draw_text(r, mx_pos[m] + 4, 16, mnames[m], act ? mc : C_DIM, 1);
+        fill_rect(r, mx_pos[m], 8, mw_val[m], 24, act ? (Color){36, 62, 102, 255} : C_BG);
+        draw_rect(r, mx_pos[m], 8, mw_val[m], 24, act ? mc : C_BORDER);
+        int tx = mx_pos[m] + (mw_val[m] - (int)strlen(mnames[m]) * 8) / 2;
+        draw_text(r, tx, 15, mnames[m], act ? mc : C_DIM, 1);
+        if (act) {
+            fill_rect(r, tx, 25, (int)strlen(mnames[m]) * 8, 2, mc);
+        }
     }
 
     /* Volume */
@@ -2212,6 +2241,97 @@ void gui_render(GuiState *gui, CliContext *cli) {
         fill_rect(r, dx + dw - 196, dy + dh - 36, 84, 24, (Color){24, 95, 55, 255});
         draw_rect(r, dx + dw - 196, dy + dh - 36, 84, 24, C_GREEN);
         draw_text(r, dx + dw - 176, dy + dh - 28, "SAVE...", C_TEXT, 1);
+        fill_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_ACCENT);
+        draw_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_BORDER);
+        draw_text(r, dx + dw - 78, dy + dh - 28, "CLOSE", C_TEXT, 1);
+    }
+
+    /* 12. Modal Rack Configuration & Memory Layout Dialog */
+    if (gui->rack_dialog_open) {
+        const int dx = 140, dy = 90, dw = 760, dh = 560;
+        fill_rect(r, dx, dy, dw, dh, (Color){22, 24, 46, 255});
+        draw_rect(r, dx, dy, dw, dh, C_CYAN);
+        fill_rect(r, dx, dy, dw, 36, C_PANEL);
+        draw_rect(r, dx, dy, dw, 36, C_BORDER);
+        draw_text(r, dx + 14, dy + 14, "SOUND RACK CONFIGURATION & MEMORY LAYOUT", C_CYAN, 1);
+
+        fill_rect(r, dx + dw - 34, dy + 8, 24, 22, C_ACCENT);
+        draw_rect(r, dx + dw - 34, dy + 8, 24, 22, C_BORDER);
+        draw_text(r, dx + dw - 26, dy + 15, "X", C_TEXT, 1);
+
+        char cfg_lbl[40];
+        snprintf(cfg_lbl, sizeof(cfg_lbl), "CHIP: %dx %s (%dCH)",
+                 snap.num_chips, chip_type_name(snap.chips[0].type), total_v);
+        fill_rect(r, dx + 16, dy + 48, 190, 24, C_ACCENT);
+        draw_rect(r, dx + 16, dy + 48, 190, 24, C_CYAN);
+        draw_text(r, dx + 26, dy + 56, cfg_lbl, C_TEXT, 1);
+
+        fill_rect(r, dx + 216, dy + 48, 128, 24, stereo ? (Color){24, 95, 55, 255} : (Color){105, 75, 20, 255});
+        draw_rect(r, dx + 216, dy + 48, 128, 24, stereo ? C_GREEN : C_AMBER);
+        draw_text(r, dx + 232, dy + 56, stereo ? "STEREO: ON" : "STEREO: OFF", C_TEXT, 1);
+
+        fill_rect(r, dx + 354, dy + 48, 110, 24, C_ACCENT);
+        draw_rect(r, dx + 354, dy + 48, 110, 24, C_BORDER);
+        draw_text(r, dx + 368, dy + 56, "RESET RACK", C_TEXT, 1);
+
+        char rsum[64];
+        snprintf(rsum, sizeof(rsum), "Sample Rate: %.0f Hz", snap.sample_rate > 0 ? snap.sample_rate : 44100.0);
+        draw_text(r, dx + 480, dy + 56, rsum, C_DIM, 1);
+
+        fill_rect(r, dx + 16, dy + 84, dw - 32, dh - 132, C_BG);
+        draw_rect(r, dx + 16, dy + 84, dw - 32, dh - 132, C_BORDER);
+
+        int ycur = dy + 96;
+        int vbase = 1;
+        for (int c = 0; c < snap.num_chips && ycur < dy + dh - 90; c++) {
+            const ChipSlot *cs = &snap.chips[c];
+            int nv = (cs->type == CHIP_SID) ? 3 : ym_voice_count(&cs->ym);
+            char cl[96];
+            snprintf(cl, sizeof(cl), "SLOT %d: %-6s  ROUTE: %-6s  VOICES: v%d..v%d",
+                     c, chip_type_name(cs->type), chip_route_name(cs->route), vbase, vbase + nv - 1);
+            draw_text(r, dx + 28, ycur, cl, C_AMBER, 1);
+            ycur += 18;
+
+            if (cs->type == CHIP_SID) {
+                uint16_t base = (c == 0) ? 0xD400 : 0xD420;
+                char m1[96], m2[96], m3[96];
+                snprintf(m1, sizeof(m1), "  $%04X-$%04X  Voice 1..3 (FREQ_LO/HI, PW_LO/HI, CTRL, AD, SR)",
+                         base, base + 0x14);
+                snprintf(m2, sizeof(m2), "  $%04X-$%04X  Filter & Vol (FC_LO, FC_HI, RES/FLT, MODE/VOL)",
+                         base + 0x15, base + 0x18);
+                snprintf(m3, sizeof(m3), "  $%04X-$%04X  Readback / Pan Ext (POTX/Y, OSC3, ENV3, PAN1..3, STEREO)",
+                         base + 0x19, base + 0x20);
+                draw_text(r, dx + 28, ycur, m1, C_TEXT, 1); ycur += 16;
+                draw_text(r, dx + 28, ycur, m2, C_TEXT, 1); ycur += 16;
+                draw_text(r, dx + 28, ycur, m3, C_DIM, 1);  ycur += 22;
+            } else {
+                draw_text(r, dx + 28, ycur, "  $4000/$4001  Port 0: FM Ch 1-3 + Global LFO / Timer", C_TEXT, 1); ycur += 16;
+                draw_text(r, dx + 28, ycur, "  $4002/$4003  Port 1: FM Ch 4-6", C_TEXT, 1); ycur += 16;
+                if (cs->type == CHIP_YM2608) {
+                    draw_text(r, dx + 28, ycur, "  $00-$0F / $100-$110  SSG (3ch) & ADPCM", C_DIM, 1); ycur += 16;
+                }
+                ycur += 6;
+            }
+            vbase += nv;
+        }
+
+        if (ycur < dy + dh - 72) {
+            draw_text(r, dx + 28, ycur + 4, ".RSLAB RACK HEADER (for script import):", C_CYAN, 1);
+            ycur += 20;
+            for (int c = 0; c < snap.num_chips && ycur < dy + dh - 56; c++) {
+                char hl[64];
+                snprintf(hl, sizeof(hl), "  chip[%d] = %s, %s;",
+                         c, chip_type_name(snap.chips[c].type), chip_route_name(snap.chips[c].route));
+                draw_text(r, dx + 28, ycur, hl, C_GREEN, 1);
+                ycur += 16;
+            }
+            if (ycur < dy + dh - 44) {
+                char sl[48];
+                snprintf(sl, sizeof(sl), "  stereo = %s;", stereo ? "STEREO_ON" : "MONO");
+                draw_text(r, dx + 28, ycur, sl, C_GREEN, 1);
+            }
+        }
+
         fill_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_ACCENT);
         draw_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_BORDER);
         draw_text(r, dx + dw - 78, dy + dh - 28, "CLOSE", C_TEXT, 1);
