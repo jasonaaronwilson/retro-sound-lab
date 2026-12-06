@@ -575,6 +575,8 @@ bool sidfile_import_cycles_to_rslab(
     memset(prev_reg, 0, sizeof(prev_reg));
     memset(prev_valid, 0, sizeof(prev_valid));
 
+    uint64_t mov8_count = 0, mov16_count = 0, nop16_count = 0, prev_cyc = 0;
+
     int i = 0;
     while (i < cap.count) {
         if (consumed[i]) { i++; continue; }
@@ -643,6 +645,7 @@ bool sidfile_import_cycles_to_rslab(
                     }
                     prev_valid[chip][r_lo] = true; prev_reg[chip][r_lo] = lo;
                     prev_valid[chip][r_hi] = true; prev_reg[chip][r_hi] = hi;
+                    mov16_count++;
                     in_blk += 1;
                 }
             } else {
@@ -658,16 +661,28 @@ bool sidfile_import_cycles_to_rslab(
                     sb_append_sid_reg_assign(&line, chip, ev->reg, ev->val, fc_lo, fc_hi);
                     prev_valid[chip][ev->reg] = true;
                     prev_reg[chip][ev->reg] = ev->val;
+                    mov8_count++;
                     in_blk += needed;
                 }
             }
             i++;
         }
         if (line.len > 0) {
+            if (cyc > prev_cyc) {
+                uint64_t delta = cyc - prev_cyc;
+                nop16_count += (delta + 65534ULL) / 65535ULL;
+                prev_cyc = cyc;
+            }
             sb_appendf(&sb, "cycle(%llu) {%s }\n", (unsigned long long)cyc, line.data);
         }
         free(line.data);
     }
+
+    sb_appendf(&sb, "\n// Bytecode stats: mov8=%llu, mov16=%llu, nop16=%llu (est %llu bytes @ 3B/4B/3B)\n",
+               (unsigned long long)mov8_count,
+               (unsigned long long)mov16_count,
+               (unsigned long long)nop16_count,
+               (unsigned long long)(mov8_count * 3ULL + mov16_count * 4ULL + nop16_count * 3ULL));
 
     free(consumed);
     free(cap.events);
