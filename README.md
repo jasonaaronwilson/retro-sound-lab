@@ -1,14 +1,84 @@
 # Retro Sound Lab
 
-This is a fun vibe-coded sound laboratory for retro computer sound
-synthesis with a machine neutral scripting language based on time
-triggers to power low-level bit mashing of simulated retro sound
-chips. If you want to see what songs you could create on an imaginary
-machine with 8 SID chips, you have come to the right place.
+This is a vibe-coded (fully AI coded so far with my direction) sound
+*laboratory* for retro computer sound synthesis with a neutral format
+focused on timing and bashing bits into retro sound chips (with
+readability hacks).
+
+If you just want to play ".sid" files from the High Voltage SID
+Collection (https://www.hvsc.c64.org/), then there are probably better
+options for your system. My guestimate is that we can play way more
+than half of them but definitely more like 80% (basic and MUS formats
+plus files that really want to run on a fully emulated C64 or the real
+deal hardware).
+
+## Purpose
+
+What this tool and its source code might help with is *why does this
+sound so good* and *how _did_ they do that*?
+
+Once a song is loaded, the Analysis button lets you examine either the
+disassembly (of the initial program, fancy self-modifying code isn't
+handled yet) as well as the "unrolled" rslab file that should produce
+a similar sound and may eventually allow exporting a 6502, z80, 68K,
+etc. (WAIT and POKE).
+
+### Big Caveats
+
+Since ".sid" files are (apparently) never ending programs that loop, I
+can't yet tell when a "loop" actually happens (in some cases I could
+already with a bit of code, but not in general). This is very
+analogous to the "halting problem" but I think we might be able
+guesstimate this anyways for many ".sid" tunes.
+
+## Why Try Retro Sound Lab
+
+If you want to see what songs you *could* create on an imaginary
+machine with 8 SID chips, you have come to the right place though
+nothing really helps you compose them yet (give me more time, I have
+an AI dialed into this mission). If you've produced such a beast, I
+would love to put that into a Creative Commons sub-directory so that
+people can play with that out of the box! Your two SID chips for left
+and two SID chips for right might be just the composition some retro
+nerd really needed to hear.
+
+# Best Input Source
 
 Support for loading ".sid" files from https://www.hvsc.c64.org/ has
-been partially implemented and tested. (Tests against .wav output
-hasn't been attempted yet.)
+been partially implemented and tested.
+
+You can save an rslab file from a SID file that sounds about right
+(some minor cycle inaccuracies, probably not more than a real machine
+might do while RAM refreshes, unknown of the effect on real hardware,
+other players etc.) or even a ".wav" file to bring your retro sound to
+the real world. (.wav is easily converted to mp3, etc.)
+
+## Analysis
+
+I started this project as a kid that POKEd values into the SID
+register on my C64. I never made anything that sounded good for a
+variety of reasons (I didn't know math, I didn't know music theory, I
+didn't know about sonic theory of any sorts, I didn't actually have
+programming chops to write much assembly, etc.)
+
+While I wouldn't exactly trust my analysis mode yet, it should already
+provide some key insights into what code is running and perhaps more
+importantly how that code actually manipulates the SID chips to make
+it do more than anyone thought possible. With a few compiler inspired
+optimizations (plus some "quantization") we "unroll" dense space
+saving 6502 ".sid" code and will eventually recompress it. Or
+translate it into z80 so you can enjoy sounds that way if you're extra
+out of the box!
+
+The point is that 6502 assembly of ".sid" files are likely anathema to
+a certain part of the question *how did they do that?*. A ".rslab"
+file might help us get there a bit. I'd like to borrow tricks from
+these legendary sound designers to help idiots like me bring a certain
+charm to gaming that is often lacking. I'm trying to create a fun
+stack of essential "like" games and sounds that won't get you into
+copyright law. Preservation is nice, but I'd rather have 100 people using
+those same tricks and techniques to make new novelties. Who actually
+knows?
 
 # AI Generated README.md follows
 
@@ -24,10 +94,6 @@ It runs **both text-based and graphical at the same time**:
     (waveforms, ADSR bars, live envelope meter, stereo pan sliders),
     filter controls, preset buttons, live `$D400–$D420` hex register
     map, clickable 2-octave piano, and an in-window `CMD>` bar.
-
-- **Text-based (Terminal REPL)**: Concurrent `SID>` prompt where you
-    can `poke`, `peek`, `dump`, change notes/waveforms/ADSR/filters,
-    toggle stereo, or play the built-in chiptune demo.
 
 ## Build & Run
 
