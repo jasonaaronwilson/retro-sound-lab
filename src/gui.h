@@ -43,9 +43,10 @@ typedef struct {
         bool is_dir;
     } browser_entries[256];
 
-    /* Modal save / export dialog (.rslab, .sid, .wav) */
+    /* Modal save / export dialog (.rslab, .sid, .wav, .asm) */
     bool save_dialog_open;
-    bool save_is_export;    /* false=Save .rslab, true=Export .sid/.wav */
+    bool save_is_export;    /* false=Save, true=Export .sid/.wav */
+    bool save_is_listing;   /* true=Save dis_listing (DIS or SCR) */
     int  export_format;     /* 0=.sid, 1=.wav */
     char save_dir[512];
     char save_filename[128];

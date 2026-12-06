@@ -253,6 +253,24 @@ static void execute_save_dialog(GuiState *gui, CliContext *cli) {
         snprintf(full, sizeof(full), "%s/%s", gui->save_dir[0] ? gui->save_dir : ".", gui->save_filename);
     }
     char cmd[820], reply[200];
+    if (gui->save_is_listing) {
+        FILE *f = fopen(full, "wb");
+        if (!f) {
+            snprintf(reply, sizeof(reply), "Cannot write '%s'", full);
+        } else {
+            for (int i = 0; i < gui->dis_listing.count; i++) {
+                const char *ln = gui->dis_listing.lines[i];
+                fprintf(f, "%s\n", ln ? ln : "");
+            }
+            fclose(f);
+            snprintf(reply, sizeof(reply), "Saved %d lines to '%s'", gui->dis_listing.count, full);
+        }
+        gui->save_is_listing = false;
+        cmd_log_push(gui, reply);
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", reply);
+        gui->save_dialog_open = false;
+        return;
+    }
     if (!gui->save_is_export) {
         snprintf(cmd, sizeof(cmd), "save %s", full);
     } else if (gui->export_format == 0) {
@@ -402,6 +420,15 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
         if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
             int mx = ev->button.x, my = ev->button.y;
+            if (pt_in(mx, my, dx + dw - 196, dy + dh - 36, 84, 24)) {
+                gui->dis_dialog_open = false;
+                gui->save_dialog_open = true;
+                gui->save_is_export = false;
+                gui->save_is_listing = true;
+                snprintf(gui->save_filename, sizeof(gui->save_filename),
+                         gui->dis_is_script ? "script.rslab" : "disasm.asm");
+                return true;
+            }
             if (!pt_in(mx, my, dx, dy, dw, dh) ||
                 pt_in(mx, my, dx + dw - 34, dy + 8, 24, 22) ||
                 pt_in(mx, my, dx + dw - 100, dy + dh - 36, 84, 24)) {
@@ -670,6 +697,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (pt_in(mx, my, 625, 8, 76, 24)) {
             gui->save_dialog_open = true;
             gui->save_is_export = false;
+            gui->save_is_listing = false;
             snprintf(gui->save_filename, sizeof(gui->save_filename), "output.rslab");
             return true;
         }
@@ -678,6 +706,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (pt_in(mx, my, 709, 8, 86, 24)) {
             gui->save_dialog_open = true;
             gui->save_is_export = true;
+            gui->save_is_listing = false;
             snprintf(gui->save_filename, sizeof(gui->save_filename),
                      gui->export_format == 0 ? "output.sid" : "output.wav");
             return true;
@@ -1487,9 +1516,12 @@ void gui_render(GuiState *gui, CliContext *cli) {
         fill_rect(r, dx, dy, dw, 36, C_PANEL);
         draw_rect(r, dx, dy, dw, 36, C_BORDER);
 
-        draw_text(r, dx + 14, dy + 14,
-                  gui->save_is_export ? "EXPORT AUDIO / TUNE (.SID or .WAV)" : "SAVE RACK SCRIPT (.RSLAB)",
-                  C_CYAN, 1);
+        const char *stitle = gui->save_is_export
+            ? "EXPORT AUDIO / TUNE (.SID or .WAV)"
+            : (gui->save_is_listing
+                ? (gui->dis_is_script ? "SAVE SOUNDSCRIPT (.RSLAB)" : "SAVE 6502 DISASSEMBLY (.ASM)")
+                : "SAVE RACK SCRIPT (.RSLAB)");
+        draw_text(r, dx + 14, dy + 14, stitle, C_CYAN, 1);
 
         fill_rect(r, dx + dw - 34, dy + 8, 24, 22, C_ACCENT);
         draw_rect(r, dx + dw - 34, dy + 8, 24, 22, C_BORDER);
@@ -1583,6 +1615,9 @@ void gui_render(GuiState *gui, CliContext *cli) {
         }
 
         draw_text(r, dx + 16, dy + dh - 28, "Scroll: Wheel / Up / Down / PgUp / PgDn / Home / End", C_DIM, 1);
+        fill_rect(r, dx + dw - 196, dy + dh - 36, 84, 24, (Color){24, 95, 55, 255});
+        draw_rect(r, dx + dw - 196, dy + dh - 36, 84, 24, C_GREEN);
+        draw_text(r, dx + dw - 176, dy + dh - 28, "SAVE...", C_TEXT, 1);
         fill_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_ACCENT);
         draw_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_BORDER);
         draw_text(r, dx + dw - 78, dy + dh - 28, "CLOSE", C_TEXT, 1);
