@@ -770,37 +770,12 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        /* Preset buttons (SID slot 0) */
-        for (int p = 0; p < PRESET_COUNT; p++) {
-            int col = p % 4;
-            int row = p / 4;
-            int bx = 548 + col * 118;
-            int by = 102 + row * 28;
-            if (pt_in(mx, my, bx, by, 112, 22)) {
-                SDL_LockMutex(cli->lock);
-                if (cli->rack->chips[0].type == CHIP_SID) {
-                    sid_demo_stop(&cli->rack->chips[0].sid);
-                    sid_load_preset(&cli->rack->chips[0].sid, (SidPreset)p);
-                    snprintf(gui->status_msg, sizeof(gui->status_msg), "Loaded SID preset: %s", sid_preset_name((SidPreset)p));
-                } else {
-                    /* Apply abstract wave/ADSR preset to YM channel 0 */
-                    if (p == PRESET_BASS) rack_set_voice_wave(cli->rack, 0, SID_CTRL_SAW);
-                    else if (p == PRESET_PAD) rack_set_voice_wave(cli->rack, 0, SID_CTRL_TRI);
-                    else if (p == PRESET_NOISE_DRUM) rack_set_voice_wave(cli->rack, 0, SID_CTRL_NOISE);
-                    else rack_set_voice_wave(cli->rack, 0, SID_CTRL_PULSE);
-                    snprintf(gui->status_msg, sizeof(gui->status_msg), "Applied timbre to v1");
-                }
-                SDL_UnlockMutex(cli->lock);
-                return true;
-            }
-        }
-
-        /* Voice bank < > buttons (x=960..1024, y=186..208) */
-        if (pt_in(mx, my, 956, 186, 28, 22)) {
+        /* Voice bank < > buttons (right of spectrum analyzer) */
+        if (pt_in(mx, my, 860, 462, 26, 20)) {
             if (gui->voice_bank > 0) gui->voice_bank--;
             return true;
         }
-        if (pt_in(mx, my, 988, 186, 28, 22)) {
+        if (pt_in(mx, my, 892, 462, 26, 20)) {
             SDL_LockMutex(cli->lock);
             int max_b = (rack_total_voices(cli->rack) - 1) / 3;
             SDL_UnlockMutex(cli->lock);
@@ -1073,60 +1048,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
         }
     }
 
-    /* 3. Presets, Filter & Voice Bank Panel */
-    fill_rect(r, 536, 76, 488, 142, C_PANEL);
-    draw_rect(r, 536, 76, 488, 142, C_BORDER);
-    draw_text(r, 548, 84, "TIMBRE PRESETS (CLICK TO LOAD):", C_DIM, 1);
-
-    for (int p = 0; p < PRESET_COUNT; p++) {
-        int col = p % 4;
-        int row = p / 4;
-        int bx = 548 + col * 118;
-        int by = 102 + row * 28;
-        fill_rect(r, bx, by, 112, 22, C_ACCENT);
-        draw_rect(r, bx, by, 112, 22, C_BORDER);
-        draw_text(r, bx + 8, by + 7, sid_preset_name((SidPreset)p), C_TEXT, 1);
-    }
-
-    if (snap.chips[0].type == CHIP_SID) {
-        const SidChip *sid0 = &snap.chips[0].sid;
-        uint16_t fc = ((uint16_t)sid0->regs[0x16] << 3) | (sid0->regs[0x15] & 0x07);
-        uint8_t res = (sid0->regs[0x17] >> 4) & 0x0F;
-        uint8_t route = sid0->regs[0x17] & 0x07;
-        uint8_t fmode = sid0->regs[0x18];
-        char fbuf[64];
-        snprintf(fbuf, sizeof(fbuf), "FILTER CUT:$%03X (%4d)  RES:%2d", fc, fc, res);
-        draw_text(r, 548, 166, fbuf, C_AMBER, 1);
-
-        const char *fnames[3] = {"LP", "BP", "HP"};
-        const uint8_t fbits[3] = {SID_FILT_LP, SID_FILT_BP, SID_FILT_HP};
-        for (int i = 0; i < 3; i++) {
-            bool on = (fmode & fbits[i]) != 0;
-            fill_rect(r, 548 + i * 44, 186, 38, 20, on ? (Color){40, 110, 80, 255} : C_BG);
-            draw_rect(r, 548 + i * 44, 186, 38, 20, on ? C_GREEN : C_BORDER);
-            draw_text(r, 558 + i * 44, 192, fnames[i], on ? C_TEXT : C_DIM, 1);
-        }
-        draw_text(r, 686, 192, "->", C_DIM, 1);
-        for (int i = 0; i < 3; i++) {
-            bool on = (route & (1 << i)) != 0;
-            char lbl[4];
-            snprintf(lbl, sizeof(lbl), "V%d", i + 1);
-            fill_rect(r, 700 + i * 36, 186, 30, 20, on ? (Color){40, 90, 130, 255} : C_BG);
-            draw_rect(r, 700 + i * 36, 186, 30, 20, on ? C_CYAN : C_BORDER);
-            draw_text(r, 707 + i * 36, 192, lbl, on ? C_TEXT : C_DIM, 1);
-        }
-    } else {
-        draw_text(r, 548, 170, "FM 4-OP SYNTHESIS ACTIVE (YM2612/YM2608)", C_AMBER, 1);
-    }
-
-    /* Voice Bank selector */
-    char bbuf[24];
-    snprintf(bbuf, sizeof(bbuf), "BANK %d/%d", gui->voice_bank + 1, (total_v + 2) / 3);
-    draw_text(r, 868, 192, bbuf, C_DIM, 1);
-    fill_rect(r, 956, 186, 28, 22, C_ACCENT); draw_rect(r, 956, 186, 28, 22, C_BORDER);
-    draw_text(r, 966, 193, "<", C_TEXT, 1);
-    fill_rect(r, 988, 186, 28, 22, C_ACCENT); draw_rect(r, 988, 186, 28, 22, C_BORDER);
-    draw_text(r, 998, 193, ">", C_TEXT, 1);
+    /* 3. (Top-right space reserved) */
 
     /* 4. Three Voice Cards (for active voice_bank) */
     for (int slot = 0; slot < 3; slot++) {
@@ -1260,7 +1182,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
 
     /* 5. Real-Time Frequency Spectrum Analyzer (512-pt FFT, log-spaced 50Hz..12kHz) */
     {
-        const int sxp = 16, sy = 398, swp = 1008, sh = 98;
+        const int sxp = 16, sy = 398, swp = 720, sh = 98;
         fill_rect(r, sxp, sy, swp, sh, C_PANEL);
         draw_rect(r, sxp, sy, swp, sh, C_BORDER);
         draw_text(r, sxp + 8, sy + 6, "REAL-TIME FREQUENCY SPECTRUM (50 Hz - 12 kHz)", C_DIM, 1);
@@ -1359,6 +1281,52 @@ void gui_render(GuiState *gui, CliContext *cli) {
             int lx = gx + (int)(pos * gw);
             draw_text(r, lx, gy + gh + 3, lbl_names[i], C_DIM, 1);
         }
+    }
+
+    /* 5b. Compact Filter & Voice Bank Panel (right of Spectrum Analyzer) */
+    {
+        const int fx = 748, fy = 398, fw = 276, fh = 98;
+        fill_rect(r, fx, fy, fw, fh, C_PANEL);
+        draw_rect(r, fx, fy, fw, fh, C_BORDER);
+
+        if (snap.chips[0].type == CHIP_SID) {
+            const SidChip *sid0 = &snap.chips[0].sid;
+            uint16_t fc = ((uint16_t)sid0->regs[0x16] << 3) | (sid0->regs[0x15] & 0x07);
+            uint8_t res = (sid0->regs[0x17] >> 4) & 0x0F;
+            uint8_t route = sid0->regs[0x17] & 0x07;
+            uint8_t fmode = sid0->regs[0x18];
+            char fbuf[48];
+            snprintf(fbuf, sizeof(fbuf), "FILTER $%03X (%d) R:%d", fc, fc, res);
+            draw_text(r, fx + 10, fy + 8, fbuf, C_AMBER, 1);
+
+            const char *fnames[3] = {"LP", "BP", "HP"};
+            const uint8_t fbits[3] = {SID_FILT_LP, SID_FILT_BP, SID_FILT_HP};
+            for (int i = 0; i < 3; i++) {
+                bool on = (fmode & fbits[i]) != 0;
+                fill_rect(r, fx + 10 + i * 36, fy + 28, 30, 18, on ? (Color){40, 110, 80, 255} : C_BG);
+                draw_rect(r, fx + 10 + i * 36, fy + 28, 30, 18, on ? C_GREEN : C_BORDER);
+                draw_text(r, fx + 17 + i * 36, fy + 33, fnames[i], on ? C_TEXT : C_DIM, 1);
+            }
+            draw_text(r, fx + 120, fy + 33, "->", C_DIM, 1);
+            for (int i = 0; i < 3; i++) {
+                bool on = (route & (1 << i)) != 0;
+                char lbl[4];
+                snprintf(lbl, sizeof(lbl), "V%d", i + 1);
+                fill_rect(r, fx + 140 + i * 34, fy + 28, 28, 18, on ? (Color){40, 90, 130, 255} : C_BG);
+                draw_rect(r, fx + 140 + i * 34, fy + 28, 28, 18, on ? C_CYAN : C_BORDER);
+                draw_text(r, fx + 146 + i * 34, fy + 33, lbl, on ? C_TEXT : C_DIM, 1);
+            }
+        } else {
+            draw_text(r, fx + 10, fy + 16, "FM 4-OP ACTIVE", C_AMBER, 1);
+        }
+
+        char bbuf[24];
+        snprintf(bbuf, sizeof(bbuf), "BANK %d/%d", gui->voice_bank + 1, (total_v + 2) / 3);
+        draw_text(r, fx + 10, fy + 68, bbuf, C_DIM, 1);
+        fill_rect(r, 860, 462, 26, 20, C_ACCENT); draw_rect(r, 860, 462, 26, 20, C_BORDER);
+        draw_text(r, 869, 468, "<", C_TEXT, 1);
+        fill_rect(r, 892, 462, 26, 20, C_ACCENT); draw_rect(r, 892, 462, 26, 20, C_BORDER);
+        draw_text(r, 901, 468, ">", C_TEXT, 1);
     }
 
     /* 6. Live Register / Chip Status Map */
