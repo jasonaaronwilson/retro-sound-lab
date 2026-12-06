@@ -119,6 +119,7 @@ static void test_examples_and_cycle_script(void) {
         "examples/arp_beat.rslab",
         "examples/dual_sid_6ch.rslab",
         "examples/stereo_groove.rslab",
+        "examples/synthwave_patterns.rslab",
         "examples/ym2608_opna.rslab",
         "examples/ym2612_fm.rslab"
     };
