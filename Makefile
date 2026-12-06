@@ -4,8 +4,10 @@ LDFLAGS = $(shell pkg-config --libs sdl2) -lm
 
 SRCS    = src/main.c src/sid.c src/ym.c src/rack.c src/cli.c src/gui.c src/script.c src/cpu6502.c src/fileio.c
 OBJS    = $(SRCS:.c=.o)
+CORE_OBJS = src/sid.o src/ym.o src/rack.o src/script.o src/cpu6502.o src/fileio.o
 DEPS    = $(OBJS:.o=.d)
 TARGET  = retro-sound-lab
+TEST_BIN = test_suite
 
 all: $(TARGET)
 
@@ -20,7 +22,11 @@ src/%.o: src/%.c
 run: $(TARGET)
 	./$(TARGET)
 
-clean:
-	rm -f $(OBJS) $(DEPS) $(TARGET)
+test: $(CORE_OBJS) tests/test_suite.c
+	$(CC) $(CFLAGS) -Isrc tests/test_suite.c $(CORE_OBJS) -lm -o $(TEST_BIN)
+	./$(TEST_BIN)
 
-.PHONY: all run clean
+clean:
+	rm -f $(OBJS) $(DEPS) $(TARGET) $(TEST_BIN)
+
+.PHONY: all run test clean
