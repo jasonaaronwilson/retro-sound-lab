@@ -325,6 +325,38 @@ static void cycle_rack_preset(GuiState *gui, CliContext *cli) {
     SDL_UnlockMutex(cli->lock);
 }
 
+static bool gui_load_text_listing(DisasmListing *out, const char *text) {
+    cpu6502_disasm_free(out);
+    if (!text) return false;
+    int cap = 256;
+    out->lines = (char **)malloc((size_t)cap * sizeof(char *));
+    if (!out->lines) return false;
+    out->count = 0;
+    out->cap = cap;
+
+    const char *p = text;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len > 0 && p[len - 1] == '\r') len--;
+        if (out->count >= out->cap) {
+            int ncap = out->cap * 2;
+            char **nlns = (char **)realloc(out->lines, (size_t)ncap * sizeof(char *));
+            if (!nlns) break;
+            out->lines = nlns;
+            out->cap = ncap;
+        }
+        char *ln = (char *)malloc(len + 1);
+        if (!ln) break;
+        memcpy(ln, p, len);
+        ln[len] = '\0';
+        out->lines[out->count++] = ln;
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return true;
+}
+
 bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
     if (ev->type == SDL_QUIT ||
         (ev->type == SDL_WINDOWEVENT && ev->window.event == SDL_WINDOWEVENT_CLOSE)) {
@@ -652,12 +684,14 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
 
         /* 7. Disassembly (.sid) button */
-        if (pt_in(mx, my, 803, 8, 54, 24)) {
+        if (pt_in(mx, my, 801, 8, 40, 24)) {
             SDL_LockMutex(cli->lock);
             if (cli->script->sid_raw && cli->script->sid_raw_len > 0) {
                 cpu6502_disasm_free(&gui->dis_listing);
                 if (cpu6502_disasm_sid(cli->script->sid_raw, cli->script->sid_raw_len,
                                        cli->script->sid_stats, &gui->dis_listing)) {
+                    gui->dis_is_script = false;
+                    snprintf(gui->dis_title, sizeof(gui->dis_title), "6502 DISASSEMBLY (2-PASS)");
                     gui->dis_scroll = 0;
                     gui->dis_dialog_open = true;
                 } else {
@@ -665,6 +699,25 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 }
             } else {
                 snprintf(gui->status_msg, sizeof(gui->status_msg), "Load a .sid file first to view disassembly.");
+            }
+            SDL_UnlockMutex(cli->lock);
+            return true;
+        }
+
+        /* 8. SoundScript (.rslab) viewer button */
+        if (pt_in(mx, my, 845, 8, 40, 24)) {
+            SDL_LockMutex(cli->lock);
+            if (cli->script->script_text && cli->script->script_text[0]) {
+                if (gui_load_text_listing(&gui->dis_listing, cli->script->script_text)) {
+                    gui->dis_is_script = true;
+                    snprintf(gui->dis_title, sizeof(gui->dis_title), "SOUNDSCRIPT (.rslab)");
+                    gui->dis_scroll = 0;
+                    gui->dis_dialog_open = true;
+                } else {
+                    snprintf(gui->status_msg, sizeof(gui->status_msg), "Out of memory loading script view.");
+                }
+            } else {
+                snprintf(gui->status_msg, sizeof(gui->status_msg), "Load a .sid or .rslab file first to view script.");
             }
             SDL_UnlockMutex(cli->lock);
             return true;
@@ -894,10 +947,15 @@ void gui_render(GuiState *gui, CliContext *cli) {
     draw_rect(r, 709, 8, 86, 24, C_BORDER);
     draw_text(r, 718, 16, "EXPORT...", C_TEXT, 1);
 
-    /* 7. Disassembly (.sid) button */
-    fill_rect(r, 803, 8, 54, 24, has_sid ? C_ACCENT : C_BG);
-    draw_rect(r, 803, 8, 54, 24, has_sid ? C_AMBER : C_BORDER);
-    draw_text(r, 818, 16, "DIS", has_sid ? C_AMBER : C_DIM, 1);
+    /* 7. Disassembly (.sid) & Script (.rslab) buttons */
+    bool has_scr = (cli->script->script_text && cli->script->script_text[0]);
+    fill_rect(r, 801, 8, 40, 24, has_sid ? C_ACCENT : C_BG);
+    draw_rect(r, 801, 8, 40, 24, has_sid ? C_AMBER : C_BORDER);
+    draw_text(r, 809, 16, "DIS", has_sid ? C_AMBER : C_DIM, 1);
+
+    fill_rect(r, 845, 8, 40, 24, has_scr ? C_ACCENT : C_BG);
+    draw_rect(r, 845, 8, 40, 24, has_scr ? C_CYAN : C_BORDER);
+    draw_text(r, 853, 16, "SCR", has_scr ? C_CYAN : C_DIM, 1);
 
     /* Volume */
     char vbuf[24];
@@ -1485,9 +1543,10 @@ void gui_render(GuiState *gui, CliContext *cli) {
         draw_rect(r, dx, dy, dw, 36, C_BORDER);
 
         char hdr[128];
-        snprintf(hdr, sizeof(hdr), "6502 DISASSEMBLY (2-PASS) - %.44s  [%d/%d]",
+        snprintf(hdr, sizeof(hdr), "%s - %.44s  [%d/%d]",
+                 gui->dis_title[0] ? gui->dis_title : "6502 DISASSEMBLY (2-PASS)",
                  doc_name, gui->dis_scroll + 1, gui->dis_listing.count);
-        draw_text(r, dx + 14, dy + 14, hdr, C_AMBER, 1);
+        draw_text(r, dx + 14, dy + 14, hdr, gui->dis_is_script ? C_CYAN : C_AMBER, 1);
 
         fill_rect(r, dx + dw - 34, dy + 8, 24, 22, C_ACCENT);
         draw_rect(r, dx + dw - 34, dy + 8, 24, 22, C_BORDER);
@@ -1504,13 +1563,22 @@ void gui_render(GuiState *gui, CliContext *cli) {
             int ry = ly + 4 + row * row_h;
 
             Color tc = C_TEXT;
-            if (ln[0] == ';') tc = C_DIM;
-            else if (strncmp(ln, "  .ORG", 6) == 0) tc = C_CYAN;
-            else if (ln[0] != ' ' && ln[0] != '[') tc = C_AMBER; /* label */
-            else if (strstr(ln, ".DATA")) tc = C_MAGENTA;
-            else if (ln[0] == '[' && strncmp(ln + 1, "   .", 4) == 0) tc = C_DIM;
-            else if (ln[0] == '[') tc = C_AMBER; /* executed instruction */
-            else if (strstr(ln, "JSR") || strstr(ln, "JMP") || strstr(ln, "RTS")) tc = C_CYAN;
+            if (gui->dis_is_script) {
+                if (ln[0] == '/' && ln[1] == '/') tc = C_DIM;
+                else if (strncmp(ln, "cycle(", 6) == 0 || strncmp(ln, "beat(", 5) == 0 ||
+                         strncmp(ln, "milli(", 6) == 0 || strncmp(ln, "every ", 6) == 0) tc = C_AMBER;
+                else if (strncmp(ln, "chip", 4) == 0 || strncmp(ln, "stereo", 6) == 0 ||
+                         strncmp(ln, "clock_hz", 8) == 0 || strncmp(ln, "loop_", 5) == 0 ||
+                         strncmp(ln, "bpm", 3) == 0) tc = C_CYAN;
+            } else {
+                if (ln[0] == ';') tc = C_DIM;
+                else if (strncmp(ln, "  .ORG", 6) == 0) tc = C_CYAN;
+                else if (ln[0] != ' ' && ln[0] != '[') tc = C_AMBER; /* label */
+                else if (strstr(ln, ".DATA")) tc = C_MAGENTA;
+                else if (ln[0] == '[' && strncmp(ln + 1, "   .", 4) == 0) tc = C_DIM;
+                else if (ln[0] == '[') tc = C_AMBER; /* executed instruction */
+                else if (strstr(ln, "JSR") || strstr(ln, "JMP") || strstr(ln, "RTS")) tc = C_CYAN;
+            }
             draw_text(r, lx + 8, ry, ln, tc, 1);
         }
 

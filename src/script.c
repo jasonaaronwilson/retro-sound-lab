@@ -9,6 +9,7 @@
 void script_init(SoundScript *sc) {
     free(sc->sid_raw);
     free(sc->sid_stats);
+    free(sc->script_text);
     free(sc->blocks);
     memset(sc, 0, sizeof(*sc));
     sc->bpm = 120.0;
@@ -20,6 +21,7 @@ bool script_clone(SoundScript *dst, const SoundScript *src) {
     dst->sid_raw = NULL;
     dst->sid_raw_len = 0;
     dst->sid_stats = NULL;
+    dst->script_text = NULL;
     dst->blocks = NULL;
     dst->cap_blocks = 0;
     if (src->num_blocks > 0 && src->blocks) {
@@ -744,12 +746,14 @@ bool script_load_file(SoundScript *sc, SoundRack *rack, const char *path, char *
     script_init(sc);
     snprintf(sc->filename, sizeof(sc->filename), "%s", path);
     bool ok = script_parse_text(sc, rack, buf, err_buf, err_len);
-    free(buf);
 
     if (ok) {
+        sc->script_text = buf;
         sc->loaded = true;
         sc->running = (sc->num_blocks > 0);
         script_reset_playback(sc);
+    } else {
+        free(buf);
     }
     return ok;
 }

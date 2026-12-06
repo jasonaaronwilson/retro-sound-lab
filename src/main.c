@@ -9,7 +9,7 @@
 #include <strings.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 31
+#define RETRO_SOUND_LAB_VERSION 32
 
 typedef struct {
     SoundRack *rack;
@@ -58,15 +58,15 @@ int main(int argc, char *argv[]) {
                 fileio_read_bytes(argv[1], &script->sid_raw, &script->sid_raw_len);
                 script->sid_stats = stats;
                 if (script_parse_text(script, &rack, rslab_txt, err, sizeof(err))) {
+                    script->script_text = rslab_txt;
                     script->loaded = true;
                     script->running = (script->num_blocks > 0);
                     snprintf(script->filename, sizeof(script->filename), "%s", argv[1]);
                     snprintf(script->title, sizeof(script->title), "%s", info.name[0] ? info.name : argv[1]);
                     script_reset_playback(script);
-                    printf("\n%s\n", rslab_txt);
-                    fflush(stdout);
+                } else {
+                    free(rslab_txt);
                 }
-                free(rslab_txt);
             } else {
                 free(stats);
                 fprintf(stderr, "Failed to import SID '%s': %s\n", argv[1], err);

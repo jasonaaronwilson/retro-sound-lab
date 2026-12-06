@@ -50,8 +50,10 @@ typedef struct {
     char save_dir[512];
     char save_filename[128];
 
-    /* Modal 6502 disassembly dialog */
+    /* Modal 6502 disassembly / SoundScript viewer dialog */
     bool          dis_dialog_open;
+    bool          dis_is_script;
+    char          dis_title[64];
     int           dis_scroll;
     DisasmListing dis_listing;
 } GuiState;

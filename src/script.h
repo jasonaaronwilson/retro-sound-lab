@@ -104,6 +104,7 @@ typedef struct {
     uint8_t      *sid_raw;
     size_t        sid_raw_len;
     Cpu6502Stats *sid_stats;
+    char         *script_text;
 } SoundScript;
 
 void script_init(SoundScript *sc);

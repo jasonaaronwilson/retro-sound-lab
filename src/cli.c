@@ -530,17 +530,15 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         snprintf(ctx->script->title, sizeof(ctx->script->title), "%s", info.name[0] ? info.name : argv[1]);
         bool ok = script_parse_text(ctx->script, ctx->rack, rslab_txt, err, sizeof(err));
         if (ok) {
+            ctx->script->script_text = rslab_txt;
             ctx->script->loaded = true;
             ctx->script->running = (ctx->script->num_blocks > 0);
             script_reset_playback(ctx->script);
+        } else {
+            free(rslab_txt);
         }
         int nblk = ctx->script->num_blocks;
         SDL_UnlockMutex(ctx->lock);
-        if (ok) {
-            printf("\n%s\n", rslab_txt);
-            fflush(stdout);
-        }
-        free(rslab_txt);
 
         if (ok) {
             if (out_buf) snprintf(out_buf, out_len, "SID '%s' by %s (%d frames -> .rslab)",
