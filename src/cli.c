@@ -5,8 +5,6 @@
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
-#include <sys/select.h>
-#include <unistd.h>
 
 static bool parse_num(const char *s, long *out) {
     if (!s || !*s) return false;
@@ -43,78 +41,6 @@ static int tokenize(char *buf, char *argv[], int max_args) {
     return argc;
 }
 
-void cli_print_help(void) {
-    printf("\n=== RETRO SOUND LAB (Multi-Chip Rack: SID / YM2612 / YM2608) ===\n");
-    printf("Commands (accepts $HEX, 0xHEX, or decimal):\n");
-    printf("  rack                       Show configured chips, routing & voice map\n");
-    printf("  chip <sid|ym2612|ym2608> [n]  Switch rack to 1 or n chips\n");
-    printf("  poke <addr> <val>          Write SID register ($D400-$D420, 54272-54304, or 0-32)\n");
-    printf("  peek <addr>                Read SID register value\n");
-    printf("  dump                       Print rack & register status\n");
-    printf("  note <v:1-N> <C4|A#3|off>  Set voice note & gate ON (or 'off')\n");
-    printf("  wave <v:1-N> <tri|saw|pulse|noise|off> [pw]\n");
-    printf("  adsr <v:1-N> <A> <D> <S> <R>  Set 4-bit ADSR (each 0-15)\n");
-    printf("  filter <lp|bp|hp|off> <cutoff 0-2047> <res 0-15> [route 0-7]\n");
-    printf("  vol <0-15>                 Set master volume\n");
-    printf("  stereo <on|off>            Toggle stereo mode\n");
-    printf("  pan <v:1-N> <0-255|L|C|R>  Set voice stereo pan\n");
-    printf("  preset <list|0..6|name>    Load a SID sound preset\n");
-    printf("  demo <play|stop>           Play/stop built-in demo (SID/YM2612/YM2608)\n");
-    printf("  load <file.rslab|.sid>     Load & run a .rslab script or HVSC .sid file\n");
-    printf("  loadsid <file.sid> [song] [secs]   Import HVSC .sid into .rslab and play\n");
-    printf("  loadsidc <file.sid> [song] [secs]  Import .sid as cycle(N) stream and play\n");
-    printf("  savesid <file.sid> [title]         Export loaded script as PSID v2 .sid\n");
-    printf("  sid2rslab <in.sid> <out.rslab> [song] [secs]   Convert .sid -> .rslab file\n");
-    printf("  sid2rslabc <in.sid> <out.rslab> [song] [secs]  Convert .sid -> cycle(N) .rslab\n");
-    printf("  run / stop                 Start or stop loaded script\n");
-    printf("  fields                     List all bitfields, rack syntax & symbols\n");
-    printf("  reset                      Reset all chips in rack\n");
-    printf("  help / quit                Show help or exit\n");
-    printf("Examples:\n");
-    printf("  chips = 2 * SID;           (6 channels: V1-V3 Left, V4-V6 Right)\n");
-    printf("  chip = YM2612;             (6 FM channels)\n");
-    printf("  vol = MAX_VOLUME; v1.wave = SAW; v1.freq = A4; v1.gate = ON;\n\n");
-    fflush(stdout);
-}
-
-static void print_rack(const SoundRack *rack) {
-    printf("\n--- SOUND RACK (%d chip%s, %d total voices) ---\n",
-           rack->num_chips, rack->num_chips == 1 ? "" : "s", rack_total_voices(rack));
-    int voff = 1;
-    for (int i = 0; i < rack->num_chips; i++) {
-        const ChipSlot *s = &rack->chips[i];
-        int nv = (s->type == CHIP_SID) ? 3 : ym_voice_count(&s->ym);
-        printf("  Chip %d: %-6s | Route: %-5s | Voices: v%d..v%d\n",
-               i, chip_type_name(s->type), chip_route_name(s->route), voff, voff + nv - 1);
-        voff += nv;
-    }
-    printf("-----------------------------------------------\n");
-    fflush(stdout);
-}
-
-static void print_dump(const SoundRack *rack) {
-    print_rack(rack);
-    for (int c = 0; c < rack->num_chips; c++) {
-        if (rack->chips[c].type == CHIP_SID) {
-            const SidChip *sid = &rack->chips[c].sid;
-            printf("Chip %d (SID $D400-$D420):\n", c);
-            for (int i = 0; i < SID_NUM_REGS; i++) {
-                printf(" $%04X=%02X", SID_BASE_ADDR + i, sid_peek(sid, (uint16_t)(SID_BASE_ADDR + i)));
-                if (i == 6 || i == 13 || i == 20 || i == 24 || i == 28 || i == 32) printf("\n");
-            }
-        }
-    }
-    int tv = rack_total_voices(rack);
-    for (int v = 0; v < tv; v++) {
-        char nbuf[16];
-        double hz = rack_get_voice_freq_hz(rack, v);
-        sid_hz_to_note_name(hz, nbuf, sizeof(nbuf));
-        printf("  v%-2d: %7.2f Hz (%-3s) %s\n",
-               v + 1, hz, nbuf, rack_get_voice_gate(rack, v) ? "GATE" : "off ");
-    }
-    fflush(stdout);
-}
-
 bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) {
     char copy[256];
     snprintf(copy, sizeof(copy), "%s", line ? line : "");
@@ -139,8 +65,8 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
     }
 
     if (strcmp(cmd, "help") == 0 || strcmp(cmd, "?") == 0) {
-        cli_print_help();
-        if (out_buf) snprintf(out_buf, out_len, "Help printed to terminal.");
+        if (out_buf) snprintf(out_buf, out_len,
+                              "Cmds: rack, chip, poke, peek, note, wave, adsr, filter, vol, stereo, pan, load, save, run, stop, fields, reset, quit");
         return true;
     }
 
@@ -148,6 +74,7 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
     if (strchr(line, '=') != NULL ||
         strncasecmp(cmd, "beat", 4) == 0 ||
         strncasecmp(cmd, "milli", 5) == 0 ||
+        strncasecmp(cmd, "cycle", 5) == 0 ||
         strcmp(cmd, "every") == 0) {
         char err[160] = {0};
         SDL_LockMutex(ctx->lock);
@@ -165,13 +92,16 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         return true;
     }
 
-    if (strcmp(cmd, "rack") == 0) {
+    if (strcmp(cmd, "rack") == 0 || strcmp(cmd, "dump") == 0) {
         SDL_LockMutex(ctx->lock);
-        print_rack(ctx->rack);
         int nc = ctx->rack->num_chips;
         int tv = rack_total_voices(ctx->rack);
+        const char *ct = nc > 0 ? chip_type_name(ctx->rack->chips[0].type) : "NONE";
+        bool st = ctx->rack->stereo;
+        uint8_t mv = ctx->rack->master_vol;
         SDL_UnlockMutex(ctx->lock);
-        if (out_buf) snprintf(out_buf, out_len, "Rack: %d chip(s), %d voices (details in terminal).", nc, tv);
+        if (out_buf) snprintf(out_buf, out_len, "Rack: %dx %s (%d voices, %s, vol=%u)",
+                              nc, ct, tv, st ? "STEREO" : "MONO", mv);
         return true;
     }
 
@@ -245,14 +175,6 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         SDL_UnlockMutex(ctx->lock);
         uint16_t norm = (addr < SID_NUM_REGS) ? (uint16_t)(SID_BASE_ADDR + addr) : (uint16_t)addr;
         if (out_buf) snprintf(out_buf, out_len, "PEEK $%04X = $%02X (%d)", norm, v, v);
-        return true;
-    }
-
-    if (strcmp(cmd, "dump") == 0) {
-        SDL_LockMutex(ctx->lock);
-        print_dump(ctx->rack);
-        SDL_UnlockMutex(ctx->lock);
-        if (out_buf) snprintf(out_buf, out_len, "Rack & register dump printed to terminal.");
         return true;
     }
 
@@ -444,8 +366,6 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
 
     if (strcmp(cmd, "preset") == 0) {
         if (argc < 2 || strcasecmp(argv[1], "list") == 0) {
-            printf("Presets: 0=Init, 1=C64 Lead, 2=Fat Bass, 3=PWM Pad, 4=3-Voice Arp, 5=Sci-Fi, 6=Noise/Perc\n");
-            fflush(stdout);
             if (out_buf) snprintf(out_buf, out_len, "Presets: 0:Init 1:Lead 2:Bass 3:Pad 4:Arp 5:Sci-Fi 6:Noise");
             return true;
         }
@@ -681,8 +601,8 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
     }
 
     if (strcmp(cmd, "fields") == 0) {
-        script_print_fields();
-        if (out_buf) snprintf(out_buf, out_len, "Bitfields & rack syntax printed to terminal.");
+        if (out_buf) snprintf(out_buf, out_len,
+                              "Fields: chip, vol, stereo, bpm, clock_hz, vN.{freq,pw,wave,ctrl,gate,attack,decay,sustain,release,pan}, filter.{mode,cutoff,res,route}");
         return true;
     }
 
@@ -697,45 +617,4 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
 
     if (out_buf) snprintf(out_buf, out_len, "Unknown command '%s'. Type 'help'.", cmd);
     return true;
-}
-
-int cli_thread_func(void *userdata) {
-    CliContext *ctx = (CliContext *)userdata;
-    char line[256];
-    char reply[256];
-
-    cli_print_help();
-    printf("SID> ");
-    fflush(stdout);
-
-    for (;;) {
-        SDL_LockMutex(ctx->lock);
-        bool done = *ctx->quit_flag;
-        SDL_UnlockMutex(ctx->lock);
-        if (done) break;
-
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(STDIN_FILENO, &rfds);
-        struct timeval tv = {0, 100000};
-        int sel = select(STDIN_FILENO + 1, &rfds, NULL, NULL, &tv);
-        if (sel <= 0) continue;
-
-        if (fgets(line, sizeof(line), stdin) == NULL) break;
-
-        size_t len = strlen(line);
-        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
-            line[--len] = '\0';
-        }
-        if (len > 0) {
-            bool cont = cli_execute(ctx, line, reply, sizeof(reply));
-            if (reply[0]) {
-                printf("%s\n", reply);
-            }
-            if (!cont) break;
-        }
-        printf("SID> ");
-        fflush(stdout);
-    }
-    return 0;
 }

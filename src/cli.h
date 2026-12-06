@@ -20,10 +20,4 @@ typedef struct {
  */
 bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len);
 
-/* Print startup banner and command summary to stdout */
-void cli_print_help(void);
-
-/* Run interactive terminal REPL (intended for a background thread) */
-int cli_thread_func(void *userdata);
-
 #endif /* CLI_H */

@@ -9,7 +9,7 @@
 #include <strings.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 37
+#define RETRO_SOUND_LAB_VERSION 38
 
 typedef struct {
     SoundRack *rack;
@@ -118,8 +118,6 @@ int main(int argc, char *argv[]) {
     bool quit_flag = false;
     CliContext cli = { &rack, script, lock, &quit_flag };
 
-    SDL_Thread *cli_thread = SDL_CreateThread(cli_thread_func, "cli", &cli);
-
     /* Start audio playback */
     SDL_PauseAudioDevice(dev, 0);
 
@@ -149,15 +147,10 @@ int main(int argc, char *argv[]) {
 
     SDL_PauseAudioDevice(dev, 1);
     SDL_CloseAudioDevice(dev);
-    if (cli_thread) {
-        SDL_WaitThread(cli_thread, NULL);
-    }
     gui_destroy(&gui);
     SDL_DestroyMutex(lock);
     SDL_Quit();
     script_init(script);
     free(script);
-    printf("\n");
-    fflush(stdout);
     return 0;
 }
