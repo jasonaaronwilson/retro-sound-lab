@@ -448,9 +448,17 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         ctx->script->sid_stats = stats;
         snprintf(ctx->script->filename, sizeof(ctx->script->filename), "%s", argv[1]);
         snprintf(ctx->script->title, sizeof(ctx->script->title), "%s", info.name[0] ? info.name : argv[1]);
+        snprintf(ctx->script->sid_author, sizeof(ctx->script->sid_author), "%s", info.author);
+        snprintf(ctx->script->sid_released, sizeof(ctx->script->sid_released), "%s", info.released);
+        ctx->script->sid_songs = info.songs > 0 ? info.songs : 1;
+        int cur_s = (song > 0) ? (int)song : (info.start_song > 0 ? info.start_song : 1);
+        if (cur_s > ctx->script->sid_songs) cur_s = 1;
+        ctx->script->sid_current_song = cur_s;
+        ctx->script->sid_is_ntsc = info.is_ntsc;
         bool ok = script_parse_text(ctx->script, ctx->rack, rslab_txt, err, sizeof(err));
         if (ok) {
             ctx->script->script_text = rslab_txt;
+            ctx->script->doc_gen++;
             ctx->script->loaded = true;
             ctx->script->running = (ctx->script->num_blocks > 0);
             script_reset_playback(ctx->script);

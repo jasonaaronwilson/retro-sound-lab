@@ -749,6 +749,7 @@ bool script_load_file(SoundScript *sc, SoundRack *rack, const char *path, char *
 
     if (ok) {
         sc->script_text = buf;
+        sc->doc_gen++;
         sc->loaded = true;
         sc->running = (sc->num_blocks > 0);
         script_reset_playback(sc);

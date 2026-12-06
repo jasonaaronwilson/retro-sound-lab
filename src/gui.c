@@ -1,5 +1,6 @@
 #define _DEFAULT_SOURCE
 #include "gui.h"
+#include "fileio.h"
 #include "font8x8.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -286,8 +287,17 @@ static void execute_save_dialog(GuiState *gui, CliContext *cli) {
 
 bool gui_init(GuiState *gui) {
     memset(gui, 0, sizeof(*gui));
+    gui->mode = GUI_MODE_PLAYER;
     gui->active_voice = 0;
     gui->voice_bank = 0;
+    gui->analysis_sample_frames = sidfile_use_sample_frames();
+    gui->analysis_window = 256;
+    gui->seq_bpm = 120;
+    for (int s = 0; s < 16; s++) {
+        gui->seq_note[0][s] = 0; /* C3 */
+        gui->seq_note[1][s] = 5; /* C4 */
+        gui->seq_note[2][s] = 7; /* E4 */
+    }
     cmd_log_push(gui, "Retro Sound Lab CMD console ready. Type 'help', 'poke $D404 $21', or 'load <file>'.");
     snprintf(gui->status_msg, sizeof(gui->status_msg),
              "Ready! Click LOAD... to open *.rslab/*.sid, or click CMD> below to type commands.");
@@ -312,11 +322,13 @@ bool gui_init(GuiState *gui) {
         snprintf(gui->browser_dir, sizeof(gui->browser_dir), ".");
     }
     init_default_music_dir(gui->save_dir, sizeof(gui->save_dir));
+    browser_scan_dir(gui, gui->browser_dir);
     return true;
 }
 
 void gui_destroy(GuiState *gui) {
     cpu6502_disasm_free(&gui->dis_listing);
+    cpu6502_disasm_free(&gui->scr_listing);
     SDL_StopTextInput();
     if (gui->renderer) SDL_DestroyRenderer(gui->renderer);
     if (gui->window) SDL_DestroyWindow(gui->window);
@@ -373,6 +385,147 @@ static bool gui_load_text_listing(DisasmListing *out, const char *text) {
         p = nl + 1;
     }
     return true;
+}
+
+static const char *SEQ_NOTES[12] = {
+    "C3","D3","E3","G3","A3","C4","D4","E4","G4","A4","C5","D5"
+};
+
+static void gui_sync_analysis_listings(GuiState *gui, CliContext *cli) {
+    SDL_LockMutex(cli->lock);
+    uint32_t gen = cli->script->doc_gen;
+    if (gen != gui->cached_doc_gen) {
+        cpu6502_disasm_free(&gui->dis_listing);
+        if (cli->script->sid_raw && cli->script->sid_raw_len > 0) {
+            cpu6502_disasm_sid(cli->script->sid_raw, cli->script->sid_raw_len,
+                               cli->script->sid_stats, &gui->dis_listing);
+        }
+        cpu6502_disasm_free(&gui->scr_listing);
+        if (cli->script->script_text && cli->script->script_text[0]) {
+            gui_load_text_listing(&gui->scr_listing, cli->script->script_text);
+        }
+        gui->dis_scroll = 0;
+        gui->scr_scroll = 0;
+        gui->cached_doc_gen = gen;
+    }
+    SDL_UnlockMutex(cli->lock);
+}
+
+static void gui_reimport_analysis(GuiState *gui, CliContext *cli) {
+    char fname[128] = {0};
+    int song = 1;
+    SDL_LockMutex(cli->lock);
+    snprintf(fname, sizeof(fname), "%s", cli->script->filename);
+    song = cli->script->sid_current_song > 0 ? cli->script->sid_current_song : 1;
+    SDL_UnlockMutex(cli->lock);
+
+    if (!fname[0]) {
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "Load a .sid file first to re-import.");
+        return;
+    }
+    setenv("RSLAB_SAMPLE_FRAMES", gui->analysis_sample_frames ? "true" : "false", 1);
+    char wbuf[16];
+    snprintf(wbuf, sizeof(wbuf), "%d", gui->analysis_window);
+    setenv("RSLAB_CYCLE_WINDOW", wbuf, 1);
+
+    char cmd[200], reply[200];
+    snprintf(cmd, sizeof(cmd), "loadsid \"%s\" %d", fname, song);
+    cli_execute(cli, cmd, reply, sizeof(reply));
+    cmd_log_push(gui, reply);
+    snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", reply);
+}
+
+static void gui_tick_sequencer(GuiState *gui, CliContext *cli) {
+    if (!gui->seq_playing) return;
+    uint32_t now = SDL_GetTicks();
+    uint32_t step_ms = (uint32_t)(60000 / ((gui->seq_bpm > 20 ? gui->seq_bpm : 120) * 4));
+    if (gui->seq_last_tick_ms != 0 && (now - gui->seq_last_tick_ms) < step_ms) return;
+    gui->seq_last_tick_ms = now;
+
+    int s = gui->seq_step;
+    SDL_LockMutex(cli->lock);
+    for (int v = 0; v < 3; v++) {
+        if (gui->seq_gate[v][s]) {
+            double hz = sid_note_to_hz(SEQ_NOTES[gui->seq_note[v][s] % 12]);
+            if (hz > 0.0) rack_set_voice_freq_hz(cli->rack, v, hz);
+            rack_set_voice_gate(cli->rack, v, true);
+        } else {
+            rack_set_voice_gate(cli->rack, v, false);
+        }
+    }
+    SDL_UnlockMutex(cli->lock);
+    gui->seq_step = (gui->seq_step + 1) & 15;
+}
+
+static void gui_bake_sequencer(GuiState *gui, CliContext *cli) {
+    size_t cap = 4096, len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return;
+    len += (size_t)snprintf(buf + len, cap - len,
+        "// Baked from Create 16-Step Sequencer\nchip = SID;\nstereo = STEREO_ON;\nbpm = %d;\nloop_beats = 4;\n\n",
+        gui->seq_bpm);
+
+    for (int s = 0; s < 16; s++) {
+        char line[256] = "";
+        size_t lp = 0;
+        for (int v = 0; v < 3; v++) {
+            if (gui->seq_gate[v][s]) {
+                lp += (size_t)snprintf(line + lp, sizeof(line) - lp,
+                                       " v%d.freq = %s; v%d.gate = ON;",
+                                       v + 1, SEQ_NOTES[gui->seq_note[v][s] % 12], v + 1);
+            } else {
+                int prev = (s + 15) & 15;
+                if (gui->seq_gate[v][prev]) {
+                    lp += (size_t)snprintf(line + lp, sizeof(line) - lp, " v%d.gate = OFF;", v + 1);
+                }
+            }
+        }
+        if (lp > 0 && len + lp + 64 < cap) {
+            len += (size_t)snprintf(buf + len, cap - len, "beat(%.2f) {%s }\n", s * 0.25, line);
+        }
+    }
+
+    char err[160] = {0};
+    SDL_LockMutex(cli->lock);
+    script_stop_demo(cli->script, cli->rack);
+    script_init(cli->script);
+    snprintf(cli->script->title, sizeof(cli->script->title), "Sequencer Pattern");
+    bool ok = script_parse_text(cli->script, cli->rack, buf, err, sizeof(err));
+    if (ok) {
+        cli->script->script_text = buf;
+        cli->script->doc_gen++;
+        cli->script->loaded = true;
+        cli->script->running = (cli->script->num_blocks > 0);
+        script_reset_playback(cli->script);
+    } else {
+        free(buf);
+    }
+    SDL_UnlockMutex(cli->lock);
+
+    gui->seq_playing = false;
+    snprintf(gui->status_msg, sizeof(gui->status_msg),
+             ok ? "Baked 16-step pattern to SoundScript!" : "Bake error: %s", err);
+}
+
+static void gui_draw_code_line(SDL_Renderer *r, int x, int y, const char *ln, bool is_script) {
+    Color tc = C_TEXT;
+    if (is_script) {
+        if (ln[0] == '/' && ln[1] == '/') tc = C_DIM;
+        else if (strncmp(ln, "cycle(", 6) == 0 || strncmp(ln, "beat(", 5) == 0 ||
+                 strncmp(ln, "milli(", 6) == 0 || strncmp(ln, "every ", 6) == 0) tc = C_AMBER;
+        else if (strncmp(ln, "chip", 4) == 0 || strncmp(ln, "stereo", 6) == 0 ||
+                 strncmp(ln, "clock_hz", 8) == 0 || strncmp(ln, "loop_", 5) == 0 ||
+                 strncmp(ln, "bpm", 3) == 0) tc = C_CYAN;
+    } else {
+        if (ln[0] == ';') tc = C_DIM;
+        else if (strncmp(ln, "  .ORG", 6) == 0) tc = C_CYAN;
+        else if (ln[0] != ' ' && ln[0] != '[') tc = C_AMBER;
+        else if (strstr(ln, ".DATA")) tc = C_MAGENTA;
+        else if (ln[0] == '[' && strncmp(ln + 1, "   .", 4) == 0) tc = C_DIM;
+        else if (ln[0] == '[') tc = C_AMBER;
+        else if (strstr(ln, "JSR") || strstr(ln, "JMP") || strstr(ln, "RTS")) tc = C_CYAN;
+    }
+    draw_text(r, x, y, ln, tc, 1);
 }
 
 bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
@@ -633,11 +786,89 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (sym == SDLK_F1) { gui->active_voice = gui->voice_bank * 3 + 0; return true; }
         if (sym == SDLK_F2) { gui->active_voice = gui->voice_bank * 3 + 1; return true; }
         if (sym == SDLK_F3) { gui->active_voice = gui->voice_bank * 3 + 2; return true; }
+        if (sym == SDLK_F5) { gui->mode = GUI_MODE_PLAYER; return true; }
+        if (sym == SDLK_F6) { gui->mode = GUI_MODE_ANALYSIS; return true; }
+        if (sym == SDLK_F7) { gui->mode = GUI_MODE_CREATE; return true; }
     }
 
-    if (ev->type == SDL_MOUSEMOTION && gui->scrubbing) {
-        scrub_to_x(cli, ev->motion.x);
-        return true;
+    if (ev->type == SDL_MOUSEWHEEL) {
+        int mx = 0, my = 0;
+        SDL_GetMouseState(&mx, &my);
+        if (gui->mode == GUI_MODE_PLAYER && pt_in(mx, my, 536, 114, 488, 96)) {
+            int max_q = gui->browser_count - 5;
+            if (max_q < 0) max_q = 0;
+            gui->quick_scroll -= ev->wheel.y * 2;
+            if (gui->quick_scroll < 0) gui->quick_scroll = 0;
+            if (gui->quick_scroll > max_q) gui->quick_scroll = max_q;
+            return true;
+        }
+        if (gui->mode == GUI_MODE_ANALYSIS) {
+            const int vis_rows = 26;
+            if (pt_in(mx, my, 16, 228, 498, 408)) {
+                int max_s = gui->dis_listing.count - vis_rows;
+                if (max_s < 0) max_s = 0;
+                gui->dis_scroll -= ev->wheel.y * 4;
+                if (gui->dis_scroll < 0) gui->dis_scroll = 0;
+                if (gui->dis_scroll > max_s) gui->dis_scroll = max_s;
+                return true;
+            }
+            if (pt_in(mx, my, 526, 228, 498, 408)) {
+                int max_s = gui->scr_listing.count - vis_rows;
+                if (max_s < 0) max_s = 0;
+                gui->scr_scroll -= ev->wheel.y * 4;
+                if (gui->scr_scroll < 0) gui->scr_scroll = 0;
+                if (gui->scr_scroll > max_s) gui->scr_scroll = max_s;
+                return true;
+            }
+        }
+    }
+
+    if (ev->type == SDL_MOUSEMOTION) {
+        if (gui->scrubbing) {
+            scrub_to_x(cli, ev->motion.x);
+            return true;
+        }
+        if (gui->filter_drag_fc && gui->mode == GUI_MODE_CREATE) {
+            int fc = ((ev->motion.x - 548) * 2047) / 279;
+            if (fc < 0) fc = 0; if (fc > 2047) fc = 2047;
+            SDL_LockMutex(cli->lock);
+            for (int c = 0; c < cli->rack->num_chips; c++) {
+                if (cli->rack->chips[c].type == CHIP_SID) {
+                    sid_poke(&cli->rack->chips[c].sid, 0x15, (uint8_t)(fc & 0x07));
+                    sid_poke(&cli->rack->chips[c].sid, 0x16, (uint8_t)((fc >> 3) & 0xFF));
+                }
+            }
+            SDL_UnlockMutex(cli->lock);
+            return true;
+        }
+        if (gui->filter_drag_res && gui->mode == GUI_MODE_CREATE) {
+            int res = ((ev->motion.x - 844) * 15) / 163;
+            if (res < 0) res = 0; if (res > 15) res = 15;
+            SDL_LockMutex(cli->lock);
+            for (int c = 0; c < cli->rack->num_chips; c++) {
+                if (cli->rack->chips[c].type == CHIP_SID) {
+                    uint8_t r17 = cli->rack->chips[c].sid.regs[0x17] & 0x0F;
+                    sid_poke(&cli->rack->chips[c].sid, 0x17, (uint8_t)((res << 4) | r17));
+                }
+            }
+            SDL_UnlockMutex(cli->lock);
+            return true;
+        }
+    }
+
+    if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_RIGHT) {
+        if (gui->mode == GUI_MODE_CREATE) {
+            int mx = ev->button.x, my = ev->button.y;
+            for (int v = 0; v < 3; v++) {
+                for (int s = 0; s < 16; s++) {
+                    if (pt_in(mx, my, 64 + s * 58, 438 + v * 58, 52, 48)) {
+                        gui->seq_note[v][s] = (uint8_t)((gui->seq_note[v][s] + 1) % 12);
+                        gui->seq_gate[v][s] = 1;
+                        return true;
+                    }
+                }
+            }
+        }
     }
 
     if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
@@ -694,7 +925,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
 
         /* 5. Save (.rslab) button */
-        if (pt_in(mx, my, 625, 8, 76, 24)) {
+        if (pt_in(mx, my, 625, 8, 60, 24)) {
             gui->save_dialog_open = true;
             gui->save_is_export = false;
             gui->save_is_listing = false;
@@ -703,7 +934,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
 
         /* 6. Export (.sid / .wav) button */
-        if (pt_in(mx, my, 709, 8, 86, 24)) {
+        if (pt_in(mx, my, 691, 8, 70, 24)) {
             gui->save_dialog_open = true;
             gui->save_is_export = true;
             gui->save_is_listing = false;
@@ -712,45 +943,10 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        /* 7. Disassembly (.sid) button */
-        if (pt_in(mx, my, 801, 8, 40, 24)) {
-            SDL_LockMutex(cli->lock);
-            if (cli->script->sid_raw && cli->script->sid_raw_len > 0) {
-                cpu6502_disasm_free(&gui->dis_listing);
-                if (cpu6502_disasm_sid(cli->script->sid_raw, cli->script->sid_raw_len,
-                                       cli->script->sid_stats, &gui->dis_listing)) {
-                    gui->dis_is_script = false;
-                    snprintf(gui->dis_title, sizeof(gui->dis_title), "6502 DISASSEMBLY (2-PASS)");
-                    gui->dis_scroll = 0;
-                    gui->dis_dialog_open = true;
-                } else {
-                    snprintf(gui->status_msg, sizeof(gui->status_msg), "Failed to disassemble .sid.");
-                }
-            } else {
-                snprintf(gui->status_msg, sizeof(gui->status_msg), "Load a .sid file first to view disassembly.");
-            }
-            SDL_UnlockMutex(cli->lock);
-            return true;
-        }
-
-        /* 8. SoundScript (.rslab) viewer button */
-        if (pt_in(mx, my, 845, 8, 40, 24)) {
-            SDL_LockMutex(cli->lock);
-            if (cli->script->script_text && cli->script->script_text[0]) {
-                if (gui_load_text_listing(&gui->dis_listing, cli->script->script_text)) {
-                    gui->dis_is_script = true;
-                    snprintf(gui->dis_title, sizeof(gui->dis_title), "SOUNDSCRIPT (.rslab)");
-                    gui->dis_scroll = 0;
-                    gui->dis_dialog_open = true;
-                } else {
-                    snprintf(gui->status_msg, sizeof(gui->status_msg), "Out of memory loading script view.");
-                }
-            } else {
-                snprintf(gui->status_msg, sizeof(gui->status_msg), "Load a .sid or .rslab file first to view script.");
-            }
-            SDL_UnlockMutex(cli->lock);
-            return true;
-        }
+        /* 7. Workspace Mode Switcher: PLAY / ANLY / CRE */
+        if (pt_in(mx, my, 767, 8, 38, 24)) { gui->mode = GUI_MODE_PLAYER; return true; }
+        if (pt_in(mx, my, 807, 8, 38, 24)) { gui->mode = GUI_MODE_ANALYSIS; return true; }
+        if (pt_in(mx, my, 847, 8, 38, 24)) { gui->mode = GUI_MODE_CREATE; return true; }
 
         /* Vol - / + */
         if (pt_in(mx, my, 960, 8, 24, 24)) {
@@ -770,41 +966,222 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        /* Voice bank < > buttons (right of spectrum analyzer) */
-        if (pt_in(mx, my, 860, 462, 26, 20)) {
-            if (gui->voice_bank > 0) gui->voice_bank--;
-            return true;
-        }
-        if (pt_in(mx, my, 892, 462, 26, 20)) {
-            SDL_LockMutex(cli->lock);
-            int max_b = (rack_total_voices(cli->rack) - 1) / 3;
-            SDL_UnlockMutex(cli->lock);
-            if (gui->voice_bank < max_b) gui->voice_bank++;
-            return true;
-        }
+        /* Mode-specific controls */
+        if (gui->mode == GUI_MODE_PLAYER) {
+            /* Subtune < > buttons */
+            if (pt_in(mx, my, 956, 82, 26, 20) || pt_in(mx, my, 988, 82, 26, 20)) {
+                int delta = pt_in(mx, my, 956, 82, 26, 20) ? -1 : 1;
+                char fname[128] = {0};
+                int songs = 1, cur = 1;
+                SDL_LockMutex(cli->lock);
+                snprintf(fname, sizeof(fname), "%s", cli->script->filename);
+                songs = cli->script->sid_songs;
+                cur = cli->script->sid_current_song;
+                SDL_UnlockMutex(cli->lock);
+                if (fname[0] && songs > 1) {
+                    int next = cur + delta;
+                    if (next < 1) next = songs;
+                    if (next > songs) next = 1;
+                    char cmd[200], reply[200];
+                    snprintf(cmd, sizeof(cmd), "loadsid \"%s\" %d", fname, next);
+                    cli_execute(cli, cmd, reply, sizeof(reply));
+                    cmd_log_push(gui, reply);
+                    snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", reply);
+                }
+                return true;
+            }
 
-        /* Filter LP/BP/HP toggles (apply to all SIDs) */
-        const uint8_t fbits[3] = {SID_FILT_LP, SID_FILT_BP, SID_FILT_HP};
-        for (int i = 0; i < 3; i++) {
-            if (pt_in(mx, my, 548 + i * 44, 186, 38, 20)) {
+            /* Quick file browser rows (y=114..204, 5 rows x 18px) */
+            for (int row = 0; row < 5; row++) {
+                if (pt_in(mx, my, 546, 114 + row * 18, 468, 18)) {
+                    int idx = gui->quick_scroll + row;
+                    if (idx < gui->browser_count) {
+                        if (gui->browser_entries[idx].is_dir) {
+                            char nextdir[600];
+                            if (strcmp(gui->browser_entries[idx].name, "..") == 0) {
+                                snprintf(nextdir, sizeof(nextdir), "%s", gui->browser_dir);
+                                char *sl = strrchr(nextdir, '/');
+                                if (sl && sl != nextdir) *sl = '\0';
+                                else snprintf(nextdir, sizeof(nextdir), "/");
+                            } else {
+                                snprintf(nextdir, sizeof(nextdir), "%s/%s", gui->browser_dir, gui->browser_entries[idx].name);
+                            }
+                            gui->quick_scroll = 0;
+                            browser_scan_dir(gui, nextdir);
+                        } else {
+                            char cmd[700], reply[200];
+                            snprintf(cmd, sizeof(cmd), "load %s/%s", gui->browser_dir, gui->browser_entries[idx].name);
+                            cli_execute(cli, cmd, reply, sizeof(reply));
+                            cmd_log_push(gui, reply);
+                            snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", reply);
+                        }
+                    }
+                    return true;
+                }
+            }
+
+            /* Voice bank < > buttons (right of spectrum analyzer) */
+            if (pt_in(mx, my, 860, 462, 26, 20)) {
+                if (gui->voice_bank > 0) gui->voice_bank--;
+                return true;
+            }
+            if (pt_in(mx, my, 892, 462, 26, 20)) {
+                SDL_LockMutex(cli->lock);
+                int max_b = (rack_total_voices(cli->rack) - 1) / 3;
+                SDL_UnlockMutex(cli->lock);
+                if (gui->voice_bank < max_b) gui->voice_bank++;
+                return true;
+            }
+        } else if (gui->mode == GUI_MODE_ANALYSIS) {
+            if (pt_in(mx, my, 548, 124, 108, 22)) {
+                gui->analysis_sample_frames = !gui->analysis_sample_frames;
+                return true;
+            }
+            if (pt_in(mx, my, 664, 124, 86, 22)) {
+                if (gui->analysis_window == 0) gui->analysis_window = 256;
+                else if (gui->analysis_window == 256) gui->analysis_window = 1024;
+                else gui->analysis_window = 0;
+                return true;
+            }
+            if (pt_in(mx, my, 758, 124, 90, 22)) {
+                gui_reimport_analysis(gui, cli);
+                return true;
+            }
+            if (pt_in(mx, my, 548, 156, 92, 22)) {
+                gui->save_dialog_open = true;
+                gui->save_is_export = false;
+                gui->save_is_listing = true;
+                gui->dis_is_script = false;
+                snprintf(gui->save_filename, sizeof(gui->save_filename), "disasm.asm");
+                return true;
+            }
+            if (pt_in(mx, my, 648, 156, 104, 22)) {
+                gui->save_dialog_open = true;
+                gui->save_is_export = false;
+                gui->save_is_listing = false;
+                snprintf(gui->save_filename, sizeof(gui->save_filename), "output.rslab");
+                return true;
+            }
+            if (pt_in(mx, my, 760, 156, 92, 22)) {
+                gui->save_dialog_open = true;
+                gui->save_is_export = true;
+                gui->save_is_listing = false;
+                gui->export_format = 0;
+                snprintf(gui->save_filename, sizeof(gui->save_filename), "output.sid");
+                return true;
+            }
+            if (pt_in(mx, my, 860, 156, 92, 22)) {
+                gui->save_dialog_open = true;
+                gui->save_is_export = true;
+                gui->save_is_listing = false;
+                gui->export_format = 1;
+                snprintf(gui->save_filename, sizeof(gui->save_filename), "output.wav");
+                return true;
+            }
+            return true;
+        } else if (gui->mode == GUI_MODE_CREATE) {
+            /* Quick timbre starter buttons */
+            const SidPreset qpre[4] = {PRESET_INIT, PRESET_LEAD, PRESET_BASS, PRESET_PAD};
+            for (int p = 0; p < 4; p++) {
+                if (pt_in(mx, my, 700 + p * 78, 82, 72, 20)) {
+                    SDL_LockMutex(cli->lock);
+                    if (cli->rack->chips[0].type == CHIP_SID) {
+                        sid_demo_stop(&cli->rack->chips[0].sid);
+                        sid_load_preset(&cli->rack->chips[0].sid, qpre[p]);
+                    }
+                    SDL_UnlockMutex(cli->lock);
+                    snprintf(gui->status_msg, sizeof(gui->status_msg), "Loaded patch: %s", sid_preset_name(qpre[p]));
+                    return true;
+                }
+            }
+            /* Filter LP/BP/HP toggles */
+            const uint8_t fbits[3] = {SID_FILT_LP, SID_FILT_BP, SID_FILT_HP};
+            for (int i = 0; i < 3; i++) {
+                if (pt_in(mx, my, 548 + i * 44, 112, 38, 20)) {
+                    SDL_LockMutex(cli->lock);
+                    for (int c = 0; c < cli->rack->num_chips; c++) {
+                        if (cli->rack->chips[c].type == CHIP_SID) {
+                            sid_poke(&cli->rack->chips[c].sid, 0x18, cli->rack->chips[c].sid.regs[0x18] ^ fbits[i]);
+                        }
+                    }
+                    SDL_UnlockMutex(cli->lock);
+                    return true;
+                }
+            }
+            /* Filter route V1/V2/V3 toggles */
+            for (int i = 0; i < 3; i++) {
+                if (pt_in(mx, my, 700 + i * 36, 112, 30, 20)) {
+                    SDL_LockMutex(cli->lock);
+                    if (cli->rack->chips[0].type == CHIP_SID) {
+                        sid_poke(&cli->rack->chips[0].sid, 0x17, cli->rack->chips[0].sid.regs[0x17] ^ (1 << i));
+                    }
+                    SDL_UnlockMutex(cli->lock);
+                    return true;
+                }
+            }
+            /* Filter Cutoff & Resonance bars */
+            if (pt_in(mx, my, 548, 148, 280, 18)) {
+                gui->filter_drag_fc = true;
+                int fc = ((mx - 548) * 2047) / 279;
+                if (fc < 0) fc = 0; if (fc > 2047) fc = 2047;
                 SDL_LockMutex(cli->lock);
                 for (int c = 0; c < cli->rack->num_chips; c++) {
                     if (cli->rack->chips[c].type == CHIP_SID) {
-                        sid_poke(&cli->rack->chips[c].sid, 0x18, cli->rack->chips[c].sid.regs[0x18] ^ fbits[i]);
+                        sid_poke(&cli->rack->chips[c].sid, 0x15, (uint8_t)(fc & 0x07));
+                        sid_poke(&cli->rack->chips[c].sid, 0x16, (uint8_t)((fc >> 3) & 0xFF));
                     }
                 }
                 SDL_UnlockMutex(cli->lock);
                 return true;
             }
-        }
-        for (int i = 0; i < 3; i++) {
-            if (pt_in(mx, my, 700 + i * 36, 186, 30, 20)) {
+            if (pt_in(mx, my, 844, 148, 164, 18)) {
+                gui->filter_drag_res = true;
+                int res = ((mx - 844) * 15) / 163;
+                if (res < 0) res = 0; if (res > 15) res = 15;
                 SDL_LockMutex(cli->lock);
-                if (cli->rack->chips[0].type == CHIP_SID) {
-                    sid_poke(&cli->rack->chips[0].sid, 0x17, cli->rack->chips[0].sid.regs[0x17] ^ (1 << i));
+                for (int c = 0; c < cli->rack->num_chips; c++) {
+                    if (cli->rack->chips[c].type == CHIP_SID) {
+                        uint8_t r17 = cli->rack->chips[c].sid.regs[0x17] & 0x0F;
+                        sid_poke(&cli->rack->chips[c].sid, 0x17, (uint8_t)((res << 4) | r17));
+                    }
                 }
                 SDL_UnlockMutex(cli->lock);
                 return true;
+            }
+            /* 16-Step Sequencer controls */
+            if (pt_in(mx, my, 200, 404, 22, 20)) {
+                if (gui->seq_bpm > 40) gui->seq_bpm -= 5;
+                return true;
+            }
+            if (pt_in(mx, my, 286, 404, 22, 20)) {
+                if (gui->seq_bpm < 240) gui->seq_bpm += 5;
+                return true;
+            }
+            if (pt_in(mx, my, 320, 404, 84, 20)) {
+                gui->seq_playing = !gui->seq_playing;
+                gui->seq_last_tick_ms = 0;
+                if (!gui->seq_playing) {
+                    SDL_LockMutex(cli->lock);
+                    rack_silence_all(cli->rack);
+                    SDL_UnlockMutex(cli->lock);
+                }
+                return true;
+            }
+            if (pt_in(mx, my, 414, 404, 60, 20)) {
+                memset(gui->seq_gate, 0, sizeof(gui->seq_gate));
+                return true;
+            }
+            if (pt_in(mx, my, 484, 404, 124, 20)) {
+                gui_bake_sequencer(gui, cli);
+                return true;
+            }
+            for (int v = 0; v < 3; v++) {
+                for (int s = 0; s < 16; s++) {
+                    if (pt_in(mx, my, 64 + s * 58, 438 + v * 58, 52, 48)) {
+                        gui->seq_gate[v][s] ^= 1;
+                        return true;
+                    }
+                }
             }
         }
 
@@ -880,17 +1257,22 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
 
     if (ev->type == SDL_MOUSEBUTTONUP && ev->button.button == SDL_BUTTON_LEFT) {
         gui->scrubbing = false;
+        gui->filter_drag_fc = false;
+        gui->filter_drag_res = false;
     }
 
     return true;
 }
 
 void gui_render(GuiState *gui, CliContext *cli) {
+    gui_tick_sequencer(gui, cli);
+    gui_sync_analysis_listings(gui, cli);
+
     SoundRack snap;
-    bool doc_loaded = false, doc_running = false, has_sid = false;
+    bool doc_loaded = false, doc_running = false, has_sid = false, sid_ntsc = false;
     double doc_elapsed = 0.0, doc_total = 0.0;
-    int doc_blocks = 0;
-    char doc_name[128] = {0};
+    int doc_blocks = 0, sid_songs = 0, sid_cur_song = 0;
+    char doc_name[128] = {0}, sid_author[33] = {0}, sid_rel[33] = {0};
 
     SDL_LockMutex(cli->lock);
     snap = *cli->rack;
@@ -900,6 +1282,11 @@ void gui_render(GuiState *gui, CliContext *cli) {
     doc_elapsed = cli->script->elapsed_sec;
     doc_total = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
     doc_blocks = cli->script->num_blocks;
+    sid_songs = cli->script->sid_songs;
+    sid_cur_song = cli->script->sid_current_song;
+    sid_ntsc = cli->script->sid_is_ntsc;
+    snprintf(sid_author, sizeof(sid_author), "%s", cli->script->sid_author);
+    snprintf(sid_rel, sizeof(sid_rel), "%s", cli->script->sid_released);
     snprintf(doc_name, sizeof(doc_name), "%s",
              cli->script->title[0] ? cli->script->title :
              (cli->script->filename[0] ? cli->script->filename : "(Live / No Document)"));
@@ -942,24 +1329,25 @@ void gui_render(GuiState *gui, CliContext *cli) {
     draw_text(r, 512, 16, stereo ? "STEREO: ON" : "STEREO: OFF", C_TEXT, 1);
 
     /* 5. Save (.rslab) button */
-    fill_rect(r, 625, 8, 76, 24, C_ACCENT);
-    draw_rect(r, 625, 8, 76, 24, C_BORDER);
-    draw_text(r, 636, 16, "SAVE...", C_TEXT, 1);
+    fill_rect(r, 625, 8, 60, 24, C_ACCENT);
+    draw_rect(r, 625, 8, 60, 24, C_BORDER);
+    draw_text(r, 632, 16, "SAVE..", C_TEXT, 1);
 
     /* 6. Export (.sid / .wav) button */
-    fill_rect(r, 709, 8, 86, 24, C_ACCENT);
-    draw_rect(r, 709, 8, 86, 24, C_BORDER);
-    draw_text(r, 718, 16, "EXPORT...", C_TEXT, 1);
+    fill_rect(r, 691, 8, 70, 24, C_ACCENT);
+    draw_rect(r, 691, 8, 70, 24, C_BORDER);
+    draw_text(r, 698, 16, "EXPORT.", C_TEXT, 1);
 
-    /* 7. Disassembly (.sid) & Script (.rslab) buttons */
-    bool has_scr = (cli->script->script_text && cli->script->script_text[0]);
-    fill_rect(r, 801, 8, 40, 24, has_sid ? C_ACCENT : C_BG);
-    draw_rect(r, 801, 8, 40, 24, has_sid ? C_AMBER : C_BORDER);
-    draw_text(r, 809, 16, "DIS", has_sid ? C_AMBER : C_DIM, 1);
-
-    fill_rect(r, 845, 8, 40, 24, has_scr ? C_ACCENT : C_BG);
-    draw_rect(r, 845, 8, 40, 24, has_scr ? C_CYAN : C_BORDER);
-    draw_text(r, 853, 16, "SCR", has_scr ? C_CYAN : C_DIM, 1);
+    /* 7. Mode Switcher: PLAY / ANLY / CRE */
+    const char *mnames[3] = {"PLAY", "ANLY", "CRE"};
+    const int mx_pos[3] = {767, 807, 847};
+    for (int m = 0; m < 3; m++) {
+        bool act = ((int)gui->mode == m);
+        Color mc = (m == 0) ? C_GREEN : ((m == 1) ? C_AMBER : C_CYAN);
+        fill_rect(r, mx_pos[m], 8, 38, 24, act ? (Color){40, 75, 120, 255} : C_BG);
+        draw_rect(r, mx_pos[m], 8, 38, 24, act ? mc : C_BORDER);
+        draw_text(r, mx_pos[m] + 4, 16, mnames[m], act ? mc : C_DIM, 1);
+    }
 
     /* Volume */
     char vbuf[24];
@@ -1006,10 +1394,44 @@ void gui_render(GuiState *gui, CliContext *cli) {
     }
     draw_text(r, 864, 51, tbuf, doc_loaded ? C_AMBER : C_DIM, 1);
 
-    /* 2. Oscilloscope Panel */
+    /* 2. Top-Left Panel: Oscilloscope (PLAYER / CREATE) or 6502 Memory Heatmap (ANALYSIS) */
     fill_rect(r, 16, 76, 504, 142, C_PANEL);
     draw_rect(r, 16, 76, 504, 142, C_BORDER);
-    draw_text(r, 24, 82, stereo ? "STEREO OSCILLOSCOPE (L=CYAN  R=MAGENTA)" : "MONO OSCILLOSCOPE", C_DIM, 1);
+    if (gui->mode == GUI_MODE_ANALYSIS && has_sid) {
+        draw_text(r, 24, 82, "6502 MEMORY MAP (AMBER=EXEC  MAGENTA=DATA  DIM=UNUSED)", C_DIM, 1);
+        SDL_LockMutex(cli->lock);
+        const uint8_t *sr = cli->script->sid_raw;
+        size_t slen = cli->script->sid_raw_len;
+        const Cpu6502Stats *st = cli->script->sid_stats;
+        uint16_t doff = (sr && slen >= 0x76) ? (uint16_t)((sr[0x06] << 8) | sr[0x07]) : 0;
+        uint16_t laddr = (sr && slen >= 0x76) ? (uint16_t)((sr[0x08] << 8) | sr[0x09]) : 0;
+        size_t plen = (slen > doff) ? (slen - doff) : 0;
+        if (laddr == 0 && sr && plen >= 2) {
+            laddr = (uint16_t)sr[doff] | ((uint16_t)sr[doff + 1] << 8);
+            plen -= 2;
+        }
+        if ((size_t)laddr + plen > 65536) plen = 65536 - laddr;
+        const int gx = 24, gy = 98, gw = 488, gh = 110;
+        fill_rect(r, gx, gy, gw, gh, C_BG);
+        if (st && plen > 0) {
+            const int cols = 64, rows = 16, cells = cols * rows;
+            int cw = gw / cols, ch = gh / rows;
+            for (int c = 0; c < cells; c++) {
+                size_t a0 = laddr + (c * plen) / cells;
+                size_t a1 = laddr + ((c + 1) * plen) / cells;
+                if (a1 <= a0) a1 = a0 + 1;
+                bool has_ex = false, has_da = false;
+                for (size_t a = a0; a < a1 && a < 65536; a++) {
+                    if (st->exec_count[a] > 0) has_ex = true;
+                    else if (st->read_count[a] > 0 || st->write_count[a] > 0) has_da = true;
+                }
+                Color cc = has_ex ? C_AMBER : (has_da ? C_MAGENTA : (Color){34, 38, 66, 255});
+                fill_rect(r, gx + (c % cols) * cw, gy + (c / cols) * ch, cw - 1, ch - 1, cc);
+            }
+        }
+        SDL_UnlockMutex(cli->lock);
+    } else {
+        draw_text(r, 24, 82, stereo ? "STEREO OSCILLOSCOPE (L=CYAN  R=MAGENTA)" : "MONO OSCILLOSCOPE", C_DIM, 1);
 
     int sx = 24, sw = 488;
     if (stereo) {
@@ -1047,9 +1469,170 @@ void gui_render(GuiState *gui, CliContext *cli) {
             SDL_RenderDrawLine(r, sx + i - 1, y0, sx + i, y1);
         }
     }
+    }
 
-    /* 3. (Top-right space reserved) */
+    /* 3. Top-Right Panel (Mode-Specific) */
+    fill_rect(r, 536, 76, 488, 142, C_PANEL);
+    draw_rect(r, 536, 76, 488, 142, C_BORDER);
 
+    if (gui->mode == GUI_MODE_PLAYER) {
+        char mline[80];
+        if (has_sid) {
+            snprintf(mline, sizeof(mline), "%.24s - %.18s (%s)",
+                     doc_name, sid_author[0] ? sid_author : "Unknown",
+                     sid_ntsc ? "NTSC" : "PAL");
+        } else {
+            snprintf(mline, sizeof(mline), "NOW PLAYING: %.40s", doc_name);
+        }
+        draw_text(r, 546, 84, mline, C_AMBER, 1);
+
+        if (has_sid && sid_songs > 0) {
+            char sbuf[24];
+            snprintf(sbuf, sizeof(sbuf), "SONG %d/%d", sid_cur_song, sid_songs);
+            draw_text(r, 876, 86, sbuf, C_CYAN, 1);
+            fill_rect(r, 956, 82, 26, 20, C_ACCENT); draw_rect(r, 956, 82, 26, 20, C_BORDER);
+            draw_text(r, 965, 88, "<", C_TEXT, 1);
+            fill_rect(r, 988, 82, 26, 20, C_ACCENT); draw_rect(r, 988, 82, 26, 20, C_BORDER);
+            draw_text(r, 997, 88, ">", C_TEXT, 1);
+        }
+
+        fill_rect(r, 546, 110, 468, 98, C_BG);
+        draw_rect(r, 546, 110, 468, 98, C_BORDER);
+        for (int row = 0; row < 5; row++) {
+            int idx = gui->quick_scroll + row;
+            if (idx >= gui->browser_count) break;
+            int ry = 114 + row * 18;
+            char rowtxt[72];
+            if (gui->browser_entries[idx].is_dir) {
+                snprintf(rowtxt, sizeof(rowtxt), "[DIR] %.46s", gui->browser_entries[idx].name);
+            } else {
+                snprintf(rowtxt, sizeof(rowtxt), "      %.46s", gui->browser_entries[idx].name);
+            }
+            draw_text(r, 554, ry + 4, rowtxt, gui->browser_entries[idx].is_dir ? C_AMBER : C_TEXT, 1);
+        }
+    } else if (gui->mode == GUI_MODE_ANALYSIS) {
+        draw_text(r, 548, 84, "ANALYSIS & BYTECODE EXPORT", C_AMBER, 1);
+        char psum[96] = "6502: (No .sid loaded)";
+        if (gui->dis_listing.count > 2) {
+            for (int k = 0; k < gui->dis_listing.count && k < 6; k++) {
+                if (strncmp(gui->dis_listing.lines[k], "; Profile:", 10) == 0) {
+                    snprintf(psum, sizeof(psum), "%.58s", gui->dis_listing.lines[k] + 2);
+                    break;
+                }
+            }
+        }
+        draw_text(r, 548, 100, psum, C_TEXT, 1);
+
+        /* Mode / Window / Re-import controls */
+        fill_rect(r, 548, 124, 108, 22, C_ACCENT); draw_rect(r, 548, 124, 108, 22, C_CYAN);
+        draw_text(r, 556, 131, gui->analysis_sample_frames ? "MODE: FRAME" : "MODE: CYCLE", C_TEXT, 1);
+
+        char wlbl[24];
+        snprintf(wlbl, sizeof(wlbl), "WIN: %d", gui->analysis_window);
+        fill_rect(r, 664, 124, 86, 22, C_ACCENT); draw_rect(r, 664, 124, 86, 22, C_BORDER);
+        draw_text(r, 674, 131, wlbl, C_TEXT, 1);
+
+        fill_rect(r, 758, 124, 90, 22, (Color){24, 95, 55, 255}); draw_rect(r, 758, 124, 90, 22, C_GREEN);
+        draw_text(r, 766, 131, "RE-IMPORT", C_TEXT, 1);
+
+        /* Export buttons */
+        fill_rect(r, 548, 156, 92, 22, C_ACCENT); draw_rect(r, 548, 156, 92, 22, C_AMBER);
+        draw_text(r, 558, 163, "SAVE .ASM", C_AMBER, 1);
+        fill_rect(r, 648, 156, 104, 22, C_ACCENT); draw_rect(r, 648, 156, 104, 22, C_CYAN);
+        draw_text(r, 656, 163, "SAVE .RSLAB", C_CYAN, 1);
+        fill_rect(r, 760, 156, 92, 22, C_ACCENT); draw_rect(r, 760, 156, 92, 22, C_BORDER);
+        draw_text(r, 772, 163, "EXP .SID", C_TEXT, 1);
+        fill_rect(r, 860, 156, 92, 22, C_ACCENT); draw_rect(r, 860, 156, 92, 22, C_BORDER);
+        draw_text(r, 872, 163, "EXP .WAV", C_TEXT, 1);
+
+        /* Bytecode footer summary if present */
+        if (gui->scr_listing.count > 0) {
+            const char *last = gui->scr_listing.lines[gui->scr_listing.count - 1];
+            if (last && strstr(last, "Bytecode stats:")) {
+                draw_text(r, 548, 192, last + 3, C_GREEN, 1);
+            }
+        }
+    } else {
+        /* GUI_MODE_CREATE: Interactive Filter & Quick Patch Lab */
+        draw_text(r, 548, 86, "FILTER & PATCH LAB", C_CYAN, 1);
+        const char *qnames[4] = {"INIT", "LEAD", "BASS", "PAD"};
+        for (int p = 0; p < 4; p++) {
+            fill_rect(r, 700 + p * 78, 82, 72, 20, C_ACCENT);
+            draw_rect(r, 700 + p * 78, 82, 72, 20, C_BORDER);
+            draw_text(r, 718 + p * 78, 88, qnames[p], C_TEXT, 1);
+        }
+        const SidChip *sid0 = &snap.chips[0].sid;
+        uint16_t fc = ((uint16_t)sid0->regs[0x16] << 3) | (sid0->regs[0x15] & 0x07);
+        uint8_t res = (sid0->regs[0x17] >> 4) & 0x0F;
+        uint8_t route = sid0->regs[0x17] & 0x07;
+        uint8_t fmode = sid0->regs[0x18];
+
+        const char *fnames[3] = {"LP", "BP", "HP"};
+        const uint8_t fbits[3] = {SID_FILT_LP, SID_FILT_BP, SID_FILT_HP};
+        for (int i = 0; i < 3; i++) {
+            bool on = (fmode & fbits[i]) != 0;
+            fill_rect(r, 548 + i * 44, 112, 38, 20, on ? (Color){40, 110, 80, 255} : C_BG);
+            draw_rect(r, 548 + i * 44, 112, 38, 20, on ? C_GREEN : C_BORDER);
+            draw_text(r, 558 + i * 44, 118, fnames[i], on ? C_TEXT : C_DIM, 1);
+        }
+        draw_text(r, 682, 118, "->", C_DIM, 1);
+        for (int i = 0; i < 3; i++) {
+            bool on = (route & (1 << i)) != 0;
+            char lbl[4];
+            snprintf(lbl, sizeof(lbl), "V%d", i + 1);
+            fill_rect(r, 700 + i * 36, 112, 30, 20, on ? (Color){40, 90, 130, 255} : C_BG);
+            draw_rect(r, 700 + i * 36, 112, 30, 20, on ? C_CYAN : C_BORDER);
+            draw_text(r, 707 + i * 36, 118, lbl, on ? C_TEXT : C_DIM, 1);
+        }
+
+        char cbuf[32], rbuf2[24];
+        snprintf(cbuf, sizeof(cbuf), "CUTOFF: $%03X (%d)", fc, fc);
+        snprintf(rbuf2, sizeof(rbuf2), "RES: %2d", res);
+        draw_text(r, 548, 174, cbuf, C_AMBER, 1);
+        draw_text(r, 844, 174, rbuf2, C_MAGENTA, 1);
+
+        fill_rect(r, 548, 148, 280, 18, C_BG);
+        draw_rect(r, 548, 148, 280, 18, C_BORDER);
+        fill_rect(r, 550, 150, (fc * 276) / 2047, 14, C_AMBER);
+
+        fill_rect(r, 844, 148, 164, 18, C_BG);
+        draw_rect(r, 844, 148, 164, 18, C_BORDER);
+        fill_rect(r, 846, 150, (res * 160) / 15, 14, C_MAGENTA);
+    }
+
+    if (gui->mode == GUI_MODE_ANALYSIS) {
+        /* Docked Split-Pane Code Viewer (y=228..636) */
+        const int ph = 408, row_h = 14, vis_rows = (ph - 32) / row_h;
+        /* Left: 6502 Disassembly */
+        fill_rect(r, 16, 228, 498, ph, C_PANEL);
+        draw_rect(r, 16, 228, 498, ph, C_AMBER);
+        char lhdr[64];
+        snprintf(lhdr, sizeof(lhdr), "6502 DISASSEMBLY [%d/%d]",
+                 gui->dis_listing.count > 0 ? gui->dis_scroll + 1 : 0, gui->dis_listing.count);
+        draw_text(r, 24, 236, lhdr, C_AMBER, 1);
+        fill_rect(r, 22, 254, 486, ph - 32, C_BG);
+        for (int row = 0; row < vis_rows; row++) {
+            int idx = gui->dis_scroll + row;
+            if (idx >= gui->dis_listing.count) break;
+            const char *ln = gui->dis_listing.lines[idx];
+            if (ln && ln[0]) gui_draw_code_line(r, 28, 258 + row * row_h, ln, false);
+        }
+
+        /* Right: SoundScript */
+        fill_rect(r, 526, 228, 498, ph, C_PANEL);
+        draw_rect(r, 526, 228, 498, ph, C_CYAN);
+        char rhdr[64];
+        snprintf(rhdr, sizeof(rhdr), "SOUNDSCRIPT (.rslab) [%d/%d]",
+                 gui->scr_listing.count > 0 ? gui->scr_scroll + 1 : 0, gui->scr_listing.count);
+        draw_text(r, 534, 236, rhdr, C_CYAN, 1);
+        fill_rect(r, 532, 254, 486, ph - 32, C_BG);
+        for (int row = 0; row < vis_rows; row++) {
+            int idx = gui->scr_scroll + row;
+            if (idx >= gui->scr_listing.count) break;
+            const char *ln = gui->scr_listing.lines[idx];
+            if (ln && ln[0]) gui_draw_code_line(r, 538, 258 + row * row_h, ln, true);
+        }
+    } else {
     /* 4. Three Voice Cards (for active voice_bank) */
     for (int slot = 0; slot < 3; slot++) {
         int gv = gui->voice_bank * 3 + slot;
@@ -1180,6 +1763,47 @@ void gui_render(GuiState *gui, CliContext *cli) {
         }
     }
 
+    /* 5 & 6: Spectrum/Register Map (PLAYER) OR 16-Step Sequencer (CREATE) */
+    if (gui->mode == GUI_MODE_CREATE) {
+        fill_rect(r, 16, 398, 1008, 238, C_PANEL);
+        draw_rect(r, 16, 398, 1008, 238, C_BORDER);
+        draw_text(r, 24, 408, "16-STEP SEQUENCER", C_CYAN, 1);
+
+        fill_rect(r, 200, 404, 22, 20, C_ACCENT); draw_rect(r, 200, 404, 22, 20, C_BORDER);
+        draw_text(r, 208, 410, "-", C_TEXT, 1);
+        char bstr[16];
+        snprintf(bstr, sizeof(bstr), "BPM:%3d", gui->seq_bpm);
+        draw_text(r, 228, 410, bstr, C_AMBER, 1);
+        fill_rect(r, 286, 404, 22, 20, C_ACCENT); draw_rect(r, 286, 404, 22, 20, C_BORDER);
+        draw_text(r, 294, 410, "+", C_TEXT, 1);
+
+        fill_rect(r, 320, 404, 84, 20, gui->seq_playing ? (Color){120, 35, 95, 255} : (Color){24, 95, 55, 255});
+        draw_rect(r, 320, 404, 84, 20, gui->seq_playing ? C_MAGENTA : C_GREEN);
+        draw_text(r, 332, 410, gui->seq_playing ? "STOP SEQ" : "PLAY SEQ", C_TEXT, 1);
+
+        fill_rect(r, 414, 404, 60, 20, C_ACCENT); draw_rect(r, 414, 404, 60, 20, C_BORDER);
+        draw_text(r, 424, 410, "CLEAR", C_TEXT, 1);
+
+        fill_rect(r, 484, 404, 124, 20, C_ACCENT); draw_rect(r, 484, 404, 124, 20, C_CYAN);
+        draw_text(r, 494, 410, "BAKE TO .RSLAB", C_CYAN, 1);
+        draw_text(r, 624, 410, "Left-click: Gate  |  Right-click: Note", C_DIM, 1);
+
+        for (int v = 0; v < 3; v++) {
+            char vlbl[8];
+            snprintf(vlbl, sizeof(vlbl), "V%d", v + 1);
+            draw_text(r, 28, 456 + v * 58, vlbl, C_AMBER, 1);
+            for (int s = 0; s < 16; s++) {
+                int sx2 = 64 + s * 58, sy2 = 438 + v * 58;
+                bool on = gui->seq_gate[v][s] != 0;
+                bool playhead = gui->seq_playing && (((gui->seq_step + 15) & 15) == s);
+                Color bg = on ? (Color){36, 95, 130, 255} : ((s % 4 == 0) ? (Color){26, 30, 56, 255} : C_BG);
+                Color bd = playhead ? C_AMBER : (on ? C_CYAN : C_BORDER);
+                fill_rect(r, sx2, sy2, 52, 48, bg);
+                draw_rect(r, sx2, sy2, 52, 48, bd);
+                draw_text(r, sx2 + 12, sy2 + 19, SEQ_NOTES[gui->seq_note[v][s] % 12], on ? C_TEXT : C_DIM, 1);
+            }
+        }
+    } else {
     /* 5. Real-Time Frequency Spectrum Analyzer (512-pt FFT, log-spaced 50Hz..12kHz) */
     {
         const int sxp = 16, sy = 398, swp = 720, sh = 98;
@@ -1398,6 +2022,8 @@ void gui_render(GuiState *gui, CliContext *cli) {
             draw_text(r, rx + 8, ry + 9, info, on ? C_GREEN : C_DIM, 1);
         }
     }
+    } /* end PLAYER bottom */
+    } /* end !ANALYSIS */
 
     /* 7. CMD Console Window (y=646..766, h=120) & Status */
     fill_rect(r, 16, 646, 1008, 120, C_PANEL);

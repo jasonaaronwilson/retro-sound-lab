@@ -7,9 +7,18 @@
 #include <SDL2/SDL.h>
 #include <stdbool.h>
 
+typedef enum {
+    GUI_MODE_PLAYER = 0,
+    GUI_MODE_ANALYSIS,
+    GUI_MODE_CREATE
+} GuiMode;
+
 typedef struct {
     SDL_Window   *window;
     SDL_Renderer *renderer;
+
+    /* Top-level workspace mode */
+    GuiMode mode;
 
     /* Interactive UI state */
     bool cmd_focused;
@@ -51,12 +60,30 @@ typedef struct {
     char save_dir[512];
     char save_filename[128];
 
-    /* Modal 6502 disassembly / SoundScript viewer dialog */
+    /* Modal 6502 disassembly / SoundScript viewer dialog & docked Analysis panes */
     bool          dis_dialog_open;
     bool          dis_is_script;
     char          dis_title[64];
     int           dis_scroll;
     DisasmListing dis_listing;
+    int           scr_scroll;
+    DisasmListing scr_listing;
+    uint32_t      cached_doc_gen;
+    bool          analysis_sample_frames;
+    int           analysis_window;
+
+    /* Player quick browser scroll */
+    int           quick_scroll;
+
+    /* Create mode: interactive filter drag + 16-step sequencer */
+    bool          filter_drag_fc;
+    bool          filter_drag_res;
+    bool          seq_playing;
+    int           seq_bpm;
+    int           seq_step;
+    uint32_t      seq_last_tick_ms;
+    uint8_t       seq_gate[3][16];
+    uint8_t       seq_note[3][16];
 } GuiState;
 
 bool gui_init(GuiState *gui);

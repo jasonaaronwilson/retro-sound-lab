@@ -105,6 +105,12 @@ typedef struct {
     size_t        sid_raw_len;
     Cpu6502Stats *sid_stats;
     char         *script_text;
+    uint32_t      doc_gen;
+    char          sid_author[33];
+    char          sid_released[33];
+    int           sid_songs;
+    int           sid_current_song;
+    bool          sid_is_ntsc;
 } SoundScript;
 
 void script_init(SoundScript *sc);
