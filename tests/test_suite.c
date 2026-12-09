@@ -166,6 +166,21 @@ static void test_examples_and_cycle_script(void) {
     assert(fabs(sc->blocks[2].trig_cycles - 1100.0) < 1e-9);
     assert(fabs(sc->blocks[2].trig_milli - 10.0) < 1e-9);
 
+    /* Verify loading a >256 KB .rslab file succeeds */
+    const char *big_path = "/tmp/rslab_large_test.rslab";
+    FILE *bf = fopen(big_path, "wb");
+    assert(bf != NULL);
+    fprintf(bf, "chip = SID;\nclock_hz = 985248;\n");
+    for (int i = 0; i < 9000; i++) {
+        fprintf(bf, "cycle(%d) { v1.freq = $045A; }\n", i * 100);
+    }
+    fclose(bf);
+    rack_init(rack, 44100.0);
+    script_init(sc);
+    assert(script_load_file(sc, rack, big_path, err, sizeof(err)));
+    assert(sc->loaded && sc->num_blocks == 9000);
+    remove(big_path);
+
     script_init(sc);
     free(sc);
     free(rack);

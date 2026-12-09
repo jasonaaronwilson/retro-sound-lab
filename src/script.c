@@ -748,9 +748,14 @@ bool script_load_file(SoundScript *sc, SoundRack *rack, const char *path, char *
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (sz <= 0 || sz > 262144) {
+    if (sz <= 0) {
         fclose(f);
-        snprintf(err_buf, err_len, "Invalid file size");
+        snprintf(err_buf, err_len, "Empty or unreadable file");
+        return false;
+    }
+    if (sz > 64L * 1024L * 1024L) {
+        fclose(f);
+        snprintf(err_buf, err_len, "File too large (%ld bytes, max 64 MB)", sz);
         return false;
     }
     char *buf = (char *)malloc((size_t)sz + 1);
