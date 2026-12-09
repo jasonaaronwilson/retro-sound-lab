@@ -85,6 +85,10 @@ int main(int argc, char *argv[]) {
             }
         } else if (!script_load_file(script, &rack, argv[1], err, sizeof(err))) {
             fprintf(stderr, "Failed to load script '%s': %s\n", argv[1], err);
+        } else {
+            char warn[256] = {0};
+            sidfile_attach_generated_sid(script, warn, sizeof(warn));
+            if (warn[0]) fprintf(stderr, "WARNING: %s\n", warn);
         }
     }
 

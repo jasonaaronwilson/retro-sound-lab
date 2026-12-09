@@ -511,12 +511,30 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         }
         const char *title = (argc >= 3) ? argv[2] : "Retro Sound Lab Tune";
         const char *author = (argc >= 4) ? argv[3] : "Retro Sound Lab";
-        char err[160] = {0};
+        char err[160] = {0}, warn[256] = {0};
+        uint8_t *bytes = NULL;
+        size_t len = 0;
         SDL_LockMutex(ctx->lock);
-        bool ok = sidfile_export_from_script(ctx->script, argv[1], title, author, err, sizeof(err));
+        bool ok = sidfile_build_from_script(ctx->script, title, author, &bytes, &len, NULL,
+                                            warn, sizeof(warn), err, sizeof(err));
         SDL_UnlockMutex(ctx->lock);
         if (ok) {
-            if (out_buf) snprintf(out_buf, out_len, "Exported PSID v2 to '%s'", argv[1]);
+            FILE *f = fopen(argv[1], "wb");
+            if (!f) {
+                free(bytes);
+                if (out_buf) snprintf(out_buf, out_len, "Export error: Cannot write '%s'", argv[1]);
+                return true;
+            }
+            fwrite(bytes, 1, len, f);
+            fclose(f);
+            free(bytes);
+            if (out_buf) {
+                if (warn[0]) {
+                    snprintf(out_buf, out_len, "Exported PSID v2 to '%s' | WARNING: %s", argv[1], warn);
+                } else {
+                    snprintf(out_buf, out_len, "Exported PSID v2 to '%s'", argv[1]);
+                }
+            }
         } else {
             if (out_buf) snprintf(out_buf, out_len, "Export error: %s", err);
         }
@@ -595,15 +613,24 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
             if (out_buf) snprintf(out_buf, out_len, "Usage: load <file.rslab|.sid>");
             return true;
         }
-        char err[160] = {0};
+        char err[160] = {0}, warn[256] = {0};
         SDL_LockMutex(ctx->lock);
         if (ctx->rack->chips[0].type == CHIP_SID) sid_demo_stop(&ctx->rack->chips[0].sid);
         bool ok = script_load_file(ctx->script, ctx->rack, argv[1], err, sizeof(err));
+        if (ok) {
+            sidfile_attach_generated_sid(ctx->script, warn, sizeof(warn));
+        }
         int nblk = ctx->script->num_blocks;
         double bpm = ctx->script->bpm;
         SDL_UnlockMutex(ctx->lock);
         if (ok) {
-            if (out_buf) snprintf(out_buf, out_len, "Loaded '%s' (%d timed blocks, %.0f BPM)", argv[1], nblk, bpm);
+            if (out_buf) {
+                if (warn[0]) {
+                    snprintf(out_buf, out_len, "Loaded '%s' (%d blocks, %.0f BPM) | WARNING: %s", argv[1], nblk, bpm, warn);
+                } else {
+                    snprintf(out_buf, out_len, "Loaded '%s' (%d timed blocks, %.0f BPM)", argv[1], nblk, bpm);
+                }
+            }
         } else {
             if (out_buf) snprintf(out_buf, out_len, "Script error: %s", err);
         }

@@ -2819,8 +2819,8 @@ void gui_render(GuiState *gui, CliContext *cli) {
         const char *bn = strrchr(gui->confirm_reload_path, '/');
         snprintf(msg, sizeof(msg), "Editor finished: %.48s", bn ? (bn + 1) : gui->confirm_reload_path);
         draw_text(r, dx + 20, dy + 52, msg, C_TEXT, 1);
-        draw_text(r, dx + 20, dy + 76, "Reload edited .rslab? (Does not generate a new .sid file)", C_TEXT, 1);
-        draw_text(r, dx + 20, dy + 100, "NOTE: Reloading clears the 6502 disassembly & .sid header view.", C_AMBER, 1);
+        draw_text(r, dx + 20, dy + 76, "Reload edited .rslab and regenerate 6502 SID view?", C_TEXT, 1);
+        draw_text(r, dx + 20, dy + 100, "NOTE: Replaces 6502 view with newly generated SID program.", C_AMBER, 1);
 
         fill_rect(r, dx + dw - 216, dy + dh - 38, 108, 26, (Color){24, 95, 55, 255});
         draw_rect(r, dx + dw - 216, dy + dh - 38, 108, 26, C_GREEN);

@@ -184,6 +184,34 @@ static void test_examples_and_cycle_script(void) {
     assert(sc->doc_gen > prev_gen + 1);
     remove(big_path);
 
+    /* Verify 6502 RAM overflow stops cleanly with saved/lost percentage warning and attaches generated SID */
+    rack_init(rack, 44100.0);
+    script_init(sc);
+    FILE *df = fopen("/tmp/rslab_dense_test.rslab", "wb");
+    assert(df != NULL);
+    fprintf(df, "chip = SID;\nclock_hz = 985248;\nloop_milli = 60000;\n");
+    for (int f = 0; f < 3000; f++) {
+        int val = (f % 200) + 1;
+        fprintf(df, "milli(%d) { v1.freq_lo = %d; v1.freq_hi = %d; v2.freq_lo = %d; v2.freq_hi = %d; v3.freq_lo = %d; v3.freq_hi = %d; filter.cutoff = %d; }\n",
+                f * 20, val, (val + 1) & 0xFF, (val + 2) & 0xFF, (val + 3) & 0xFF, (val + 4) & 0xFF, (val + 5) & 0xFF, val * 8);
+    }
+    fclose(df);
+    assert(script_load_file(sc, rack, "/tmp/rslab_dense_test.rslab", err, sizeof(err)));
+    remove("/tmp/rslab_dense_test.rslab");
+    char warn[256] = {0};
+    double saved_pct = 100.0;
+    uint8_t *gen_bytes = NULL;
+    size_t gen_len = 0;
+    assert(sidfile_build_from_script(sc, "Dense", "Test", &gen_bytes, &gen_len, &saved_pct,
+                                     warn, sizeof(warn), err, sizeof(err)));
+    assert(gen_bytes != NULL && gen_len > 0x7C + 128 && gen_len <= 0x7C + 128 + 49003);
+    assert(saved_pct > 0.0 && saved_pct < 100.0);
+    assert(strstr(warn, "saved") != NULL && strstr(warn, "lost") != NULL);
+    free(gen_bytes);
+    assert(sidfile_attach_generated_sid(sc, warn, sizeof(warn)));
+    assert(sc->sid_raw != NULL && sc->sid_raw_len == gen_len);
+    assert(strstr(sc->sid_warning, "lost") != NULL);
+
     script_init(sc);
     free(sc);
     free(rack);

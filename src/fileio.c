@@ -852,16 +852,25 @@ bool sidfile_import_auto_to_rslab(
 }
 
 /* ---- Export .rslab -> PSID v2 .sid ---- */
-bool sidfile_export_from_script(
+bool sidfile_build_from_script(
     const SoundScript *sc,
-    const char *out_path,
     const char *title,
     const char *author,
+    uint8_t **out_bytes,
+    size_t *out_len,
+    double *out_saved_pct,
+    char *warn_buf,
+    int warn_len,
     char *err_buf,
     int err_len
 ) {
+    if (warn_buf && warn_len > 0) warn_buf[0] = '\0';
+    if (out_saved_pct) *out_saved_pct = 100.0;
+    if (out_bytes) *out_bytes = NULL;
+    if (out_len) *out_len = 0;
+
     if (!sc || (!sc->loaded && sc->num_blocks == 0)) {
-        snprintf(err_buf, err_len, "No script loaded to export");
+        if (err_buf && err_len > 0) snprintf(err_buf, err_len, "No script loaded to export");
         return false;
     }
 
@@ -871,7 +880,7 @@ bool sidfile_export_from_script(
     SoundScript *sc_copy = (SoundScript *)malloc(sizeof(SoundScript));
     if (!sc_copy || !script_clone(sc_copy, sc)) {
         free(sc_copy);
-        snprintf(err_buf, err_len, "Out of memory");
+        if (err_buf && err_len > 0) snprintf(err_buf, err_len, "Out of memory");
         return false;
     }
     script_reset_playback(sc_copy);
@@ -889,12 +898,13 @@ bool sidfile_export_from_script(
     int total_frames = (int)(loop_sec * 50.0 + 0.5);
     if (total_frames < 1) total_frames = 1;
 
-    /* 6502 driver at $1000, data at $1080 (max ~48KB) */
+    /* 6502 driver at $1000, data at $1080 (max ~48KB up to $CFF8 below $D000 I/O) */
+    const size_t max_ev_bytes = 49000;
     uint8_t *events = (uint8_t *)malloc(49152);
     if (!events) {
         script_free_clone(sc_copy);
         free(sc_copy);
-        snprintf(err_buf, err_len, "Out of memory");
+        if (err_buf && err_len > 0) snprintf(err_buf, err_len, "Out of memory");
         return false;
     }
     size_t ev_len = 0;
@@ -903,28 +913,44 @@ bool sidfile_export_from_script(
     memcpy(prev_regs, sim.chips[0].sid.regs, 25);
 
     int last_ev_frame = 0;
+    int saved_frames = 0;
+    bool mem_full = false;
     for (int fr = 0; fr < total_frames; fr++) {
         script_tick(sc_copy, &sim, 0.02); /* 20 ms = 1 PAL frame */
         const uint8_t *cur = sim.chips[0].sid.regs;
         for (int r = 0; r < 25; r++) {
             if (cur[r] != prev_regs[r]) {
                 int delta = fr - last_ev_frame;
-                while (delta > 254 && ev_len + 3 < 49000) {
+                while (delta > 254) {
+                    if (ev_len + 3 > max_ev_bytes) { mem_full = true; break; }
                     events[ev_len++] = 254;
                     events[ev_len++] = 0x1E; /* harmless dummy reg */
                     events[ev_len++] = 0;
                     delta -= 254;
                 }
-                if (ev_len + 3 < 49000) {
-                    events[ev_len++] = (uint8_t)delta;
-                    events[ev_len++] = (uint8_t)r;
-                    events[ev_len++] = cur[r];
-                }
+                if (mem_full || ev_len + 3 > max_ev_bytes) { mem_full = true; break; }
+                events[ev_len++] = (uint8_t)delta;
+                events[ev_len++] = (uint8_t)r;
+                events[ev_len++] = cur[r];
                 last_ev_frame = fr;
                 prev_regs[r] = cur[r];
             }
         }
+        if (mem_full) break;
+        saved_frames = fr + 1;
     }
+
+    if (mem_full && total_frames > 0) {
+        double pct_saved = 100.0 * (double)saved_frames / (double)total_frames;
+        double pct_lost = 100.0 - pct_saved;
+        if (out_saved_pct) *out_saved_pct = pct_saved;
+        if (warn_buf && warn_len > 0) {
+            snprintf(warn_buf, warn_len,
+                     "6502 RAM full ($1080-$CFF8): saved %.1f%% of loop, %.1f%% lost (%d/%d frames)",
+                     pct_saved, pct_lost, saved_frames, total_frames);
+        }
+    }
+
     /* End/Loop marker */
     events[ev_len++] = 0xFF;
     events[ev_len++] = 0x00;
@@ -1009,21 +1035,88 @@ bool sidfile_export_from_script(
     snprintf((char *)(hdr + 0x56), 32, "2026 Retro Sound Lab");
     put_be16(hdr + 0x76, 0x0014); /* PAL + 6581 */
 
-    FILE *f = fopen(out_path, "wb");
-    if (!f) {
+    size_t total_len = sizeof(hdr) + sizeof(driver) + ev_len;
+    uint8_t *buf = (uint8_t *)malloc(total_len);
+    if (!buf) {
         free(events);
         script_free_clone(sc_copy);
         free(sc_copy);
-        snprintf(err_buf, err_len, "Cannot write '%s'", out_path);
+        if (err_buf && err_len > 0) snprintf(err_buf, err_len, "Out of memory");
         return false;
     }
-    fwrite(hdr, 1, sizeof(hdr), f);
-    fwrite(driver, 1, sizeof(driver), f);
-    fwrite(events, 1, ev_len, f);
-    fclose(f);
+    memcpy(buf, hdr, sizeof(hdr));
+    memcpy(buf + sizeof(hdr), driver, sizeof(driver));
+    memcpy(buf + sizeof(hdr) + sizeof(driver), events, ev_len);
+
     free(events);
     script_free_clone(sc_copy);
     free(sc_copy);
+
+    if (out_bytes) *out_bytes = buf;
+    else free(buf);
+    if (out_len) *out_len = total_len;
+    return true;
+}
+
+bool sidfile_attach_generated_sid(SoundScript *sc, char *warn_buf, int warn_len) {
+    if (warn_buf && warn_len > 0) warn_buf[0] = '\0';
+    if (!sc || (!sc->loaded && sc->num_blocks == 0)) return false;
+
+    const char *title = sc->title[0] ? sc->title : (sc->filename[0] ? sc->filename : "Retro Sound Lab Tune");
+    const char *author = sc->sid_author[0] ? sc->sid_author : "Retro Sound Lab";
+    uint8_t *raw = NULL;
+    size_t raw_len = 0;
+    char err[160] = {0};
+    if (!sidfile_build_from_script(sc, title, author, &raw, &raw_len, NULL,
+                                   warn_buf, warn_len, err, sizeof(err))) {
+        return false;
+    }
+
+    free(sc->sid_raw);
+    sc->sid_raw = raw;
+    sc->sid_raw_len = raw_len;
+
+    free(sc->sid_header_report);
+    sc->sid_header_report = NULL;
+    SidFileInfo hinfo = {0};
+    char hwarn[256] = {0};
+    sidfile_inspect_header(raw, raw_len, &hinfo, &sc->sid_header_report, hwarn, sizeof(hwarn));
+
+    if (warn_buf && warn_buf[0]) {
+        snprintf(sc->sid_warning, sizeof(sc->sid_warning), "%s", warn_buf);
+    } else if (hwarn[0]) {
+        snprintf(sc->sid_warning, sizeof(sc->sid_warning), "%s", hwarn);
+    } else {
+        sc->sid_warning[0] = '\0';
+    }
+    sc->doc_gen++;
+    return true;
+}
+
+bool sidfile_export_from_script(
+    const SoundScript *sc,
+    const char *out_path,
+    const char *title,
+    const char *author,
+    char *err_buf,
+    int err_len
+) {
+    uint8_t *bytes = NULL;
+    size_t len = 0;
+    char warn[256] = {0};
+    if (!sidfile_build_from_script(sc, title, author, &bytes, &len, NULL,
+                                   warn, sizeof(warn), err_buf, err_len)) {
+        return false;
+    }
+    FILE *f = fopen(out_path, "wb");
+    if (!f) {
+        free(bytes);
+        if (err_buf && err_len > 0) snprintf(err_buf, err_len, "Cannot write '%s'", out_path);
+        return false;
+    }
+    fwrite(bytes, 1, len, f);
+    fclose(f);
+    free(bytes);
     return true;
 }
 

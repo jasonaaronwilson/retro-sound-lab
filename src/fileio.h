@@ -69,6 +69,30 @@ bool sidfile_import_auto_to_rslab(
 );
 
 /*
+ * Build a PSID v2 .sid binary in memory from a SoundScript (.rslab) (50 Hz PAL).
+ * Stops if 6502 event RAM ($1080..$CFF8) fills up and populates warn_buf with
+ * saved vs. lost loop percentage.
+ */
+bool sidfile_build_from_script(
+    const SoundScript *sc,
+    const char *title,
+    const char *author,
+    uint8_t **out_bytes,
+    size_t *out_len,
+    double *out_saved_pct,
+    char *warn_buf,
+    int warn_len,
+    char *err_buf,
+    int err_len
+);
+
+/*
+ * Generate and attach an in-memory PSID v2 .sid binary to an already-loaded
+ * SoundScript so the 6502 disassembly/memory map/header views stay populated.
+ */
+bool sidfile_attach_generated_sid(SoundScript *sc, char *warn_buf, int warn_len);
+
+/*
  * Export a SoundScript (.rslab) as a standard PSID v2 .sid file (50 Hz PAL).
  */
 bool sidfile_export_from_script(
