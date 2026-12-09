@@ -122,6 +122,7 @@ static void test_examples_and_cycle_script(void) {
         "examples/pachelbel_canon_12v.rslab",
         "examples/stereo_groove.rslab",
         "examples/synthwave_patterns.rslab",
+        "examples/vivaldi_winter_24v.rslab",
         "examples/ym2608_opna.rslab",
         "examples/ym2612_fm.rslab"
     };
