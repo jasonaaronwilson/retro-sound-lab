@@ -174,3 +174,47 @@ Bridging that gap will likely require a compact bytecode VM in 6502 assembly:
   B`).
 - Variable-length delays (`1 B` short `NOP`s and a `1 B` `WAIT_VBI`
   opcode instead of `3 B` `nop16` everywhere).
+
+---
+
+## 9. Comparing `.rslab` (`SoundScript`) to Standard MIDI Formats
+
+Standard MIDI Files (`.mid` / `.smf`) come in three common
+layouts—**SMF Type 0** (all channels merged into one track), **SMF
+Type 1** (multiple synchronized tracks sharing a tempo map), and **SMF
+Type 2** (independent patterns/sequences)—plus newer extensions like
+**MPE** (MIDI Polyphonic Expression) and **MIDI 2.0** (32-bit
+resolution, per-note controllers).
+
+While both MIDI and `.rslab` describe timed musical events rather than
+recorded audio, they target very different layers of the stack:
+
+| Dimension | Standard MIDI (SMF Type 0 / 1 / 2) | `SoundScript` (`.rslab`) |
+|---|---|---|
+| **Encoding** | Compact binary (`MThd`/`MTrk` chunks, variable-length delta ticks) | Plain-text, diffable C/Verilog-style syntax |
+| **Abstraction** | Performance-level (`Note On/Off`, velocity, `Program Change`, `CC`) | Hardware-register & synthesis-level (`vN.wave`, `vN.pw`, `filter.cutoff`, `vN.algo`) |
+| **Sound Engine** | Unspecified — depends on target synth, SoundFont, or GM patch | Explicit rack (`SID`, `2 * SID`, `YM2612`, `YM2608`, stereo routing) |
+| **Timing** | Musical ticks (`PPQN`, e.g. 480 ticks/quarter + `Set Tempo`) | Mixed `beat(...)`, `milli(...)`, and **exact CPU `cycle(...)`** (~1 µs @ 985 kHz), plus `+` relative blocks and `every` |
+| **Pitch & Tuning** | 7-bit MIDI note (`0..127`) + channel-wide 14-bit Pitch Bend (per-note in MPE / MIDI 2.0) | Per-voice 16-bit frequency (`C4`, `A5 - 0.50Hz`, or `$045A`) with no channel contention |
+| **Timbre / Modulation** | 7-bit CCs (`0..127`), SysEx for chip-specific parameters | Direct bitfields: 12-bit pulse width (`50%`), 4-bit ADSR, ring/sync, 11-bit filter cutoff, FM algo/feedback |
+| **Polyphony & Channels** | 16 channels (per port), polyphonic per channel | Fixed hardware voices (`v1..v24`) mapped directly to chip slots |
+| **File Size** | Very small (tens of KB for full songs) | Larger when unrolled from `.sid` (`cycle(N)` stream), compact when hand-authored |
+| **Ecosystem** | Universal across DAWs, keyboards, notation tools | Specialized for Retro Sound Lab, `.sid` analysis, and chip-accurate playback |
+
+### Key Takeaways
+
+- **MIDI abstracts away the synthesizer; `.rslab` *is* the synthesizer
+    program.** A `.mid` file says *"play C4 at velocity 100 on channel
+    1"* and hopes the synth patch sounds right. A `.rslab` file
+    specifies the exact chip rack, waveform, pulse width, envelope,
+    and filter state—guaranteeing identical output across machines.
+- **Cycle-exact effects don't map cleanly to MIDI.** Classic C64 SID
+    techniques—such as 1-frame hard-restart gate resets, rapid
+    arpeggio/wavetable switching, PWM sweeps, and sample/digi
+    writes—require deterministic millisecond or CPU-cycle timing and
+    register-level control that standard MIDI CCs cannot express
+    without vendor-specific SysEx.
+- **Human-readable & inspectable.** Unlike binary `.mid` or compiled
+    6502 `.sid` machine code, `.rslab` can be read, searched, edited
+    in any text editor, and version-controlled in Git, while still
+    using musical notation (`C4`, `A5 - 0.50Hz`, `50%`) where helpful.
