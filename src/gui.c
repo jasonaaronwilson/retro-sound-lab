@@ -1187,6 +1187,44 @@ static void gui_ve_write_to_init(GuiState *gui, CliContext *cli) {
     }
 }
 
+static void gui_open_voice_editor(GuiState *gui, CliContext *cli, int gv) {
+    bool was_playing = false;
+    double elapsed = 0.0, bpm = 120.0, clk = 985248.0;
+    SDL_LockMutex(cli->lock);
+    if (cli->script->running) {
+        was_playing = true;
+        cli->script->running = false;
+        rack_silence_all(cli->rack);
+        elapsed = cli->script->elapsed_sec;
+        bpm = cli->script->bpm;
+        clk = cli->script->clock_hz;
+    }
+    SDL_UnlockMutex(cli->lock);
+    if (was_playing) {
+        gui_scroll_script_to_time(gui, elapsed, bpm, clk);
+        gui_eval_rslab_at_time(gui, cli, elapsed);
+    }
+    gui->ve_voice = gv;
+    gui->ve_playing = false;
+    gui_ve_load_from_scrubber(gui, cli);
+    gui->voice_dialog_open = true;
+}
+
+static void gui_dense_voice_rect(int total_v, int gv, int *ox, int *oy, int *ow, int *oh) {
+    int cols = (total_v <= 6) ? 3 : 6;
+    int rows = (total_v + cols - 1) / cols;
+    if (rows < 1) rows = 1;
+    int gap = 4;
+    int w = (1008 - (cols - 1) * gap) / cols;
+    int h = (160 - (rows - 1) * gap) / rows;
+    int col = gv % cols;
+    int row = gv / cols;
+    *ox = 16 + col * (w + gap);
+    *oy = 228 + row * (h + gap);
+    *ow = w;
+    *oh = h;
+}
+
 static void gui_draw_sid_reg_map(SDL_Renderer *r, int x, int y, const uint8_t regs[SID_NUM_REGS]) {
     static const char *reg_names[SID_NUM_REGS] = {
         "V1FL","V1FH","V1PL","V1PH","V1CR","V1AD","V1SR",
@@ -1911,10 +1949,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (pt_in(mx, my, 622, 8, 78, 24)) { gui->mode = GUI_MODE_CREATE; return true; }
         if (pt_in(mx, my, 706, 8, 64, 24)) { gui->rack_dialog_open = true; return true; }
         if (pt_in(mx, my, 778, 8, 74, 24)) {
-            gui->ve_voice = gui->active_voice;
-            gui->ve_playing = false;
-            gui_ve_load_from_scrubber(gui, cli);
-            gui->voice_dialog_open = true;
+            gui_open_voice_editor(gui, cli, gui->active_voice);
             return true;
         }
 
@@ -1993,6 +2028,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             /* Voice bank < > buttons (left of spectrum analyzer) */
             if (pt_in(mx, my, 128, 462, 26, 20)) {
                 if (gui->voice_bank > 0) gui->voice_bank--;
+                gui->live_chip = gui->voice_bank;
                 return true;
             }
             if (pt_in(mx, my, 160, 462, 26, 20)) {
@@ -2000,6 +2036,19 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 int max_b = (rack_total_voices(cli->rack) - 1) / 3;
                 SDL_UnlockMutex(cli->lock);
                 if (gui->voice_bank < max_b) gui->voice_bank++;
+                gui->live_chip = gui->voice_bank;
+                return true;
+            }
+            /* Live SID+ Register Map chip selector < > */
+            if (pt_in(mx, my, 896, 510, 22, 16)) {
+                if (gui->live_chip > 0) gui->live_chip--;
+                return true;
+            }
+            if (pt_in(mx, my, 996, 510, 22, 16)) {
+                SDL_LockMutex(cli->lock);
+                int nc = cli->rack->num_chips;
+                SDL_UnlockMutex(cli->lock);
+                if (gui->live_chip + 1 < nc) gui->live_chip++;
                 return true;
             }
         } else if (gui->mode == GUI_MODE_ANALYSIS) {
@@ -2201,7 +2250,28 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
 
         /* Voice panels (y=228..388) */
-        for (int slot = 0; slot < 3; slot++) {
+        SDL_LockMutex(cli->lock);
+        int tv_voices = rack_total_voices(cli->rack);
+        SDL_UnlockMutex(cli->lock);
+        if (tv_voices > 3 && pt_in(mx, my, 16, 228, 1008, 160)) {
+            for (int gv = 0; gv < tv_voices; gv++) {
+                int vx, vy, vw, vh;
+                gui_dense_voice_rect(tv_voices, gv, &vx, &vy, &vw, &vh);
+                if (!pt_in(mx, my, vx, vy, vw, vh)) continue;
+                if (pt_in(mx, my, vx + vw - 22, vy + 4, 18, 14)) {
+                    SDL_LockMutex(cli->lock);
+                    bool m = !rack_is_voice_muted(cli->rack, gv);
+                    rack_set_voice_muted(cli->rack, gv, m);
+                    snprintf(gui->status_msg, sizeof(gui->status_msg), "Voice %d %s", gv + 1, m ? "MUTED" : "UNMUTED");
+                    SDL_UnlockMutex(cli->lock);
+                    return true;
+                }
+                gui->active_voice = gv;
+                gui_open_voice_editor(gui, cli, gv);
+                return true;
+            }
+        }
+        for (int slot = 0; tv_voices <= 3 && slot < 3; slot++) {
             int gv = gui->voice_bank * 3 + slot;
             int vx = 16 + slot * 340;
             int vy = 228;
@@ -2697,6 +2767,56 @@ void gui_render(GuiState *gui, CliContext *cli) {
             if (ln && ln[0]) gui_draw_code_line(r, 28, 258 + row * row_h, ln, show_scr);
         }
     } else {
+    if (total_v > 3) {
+    /* 4. Dense Multi-Voice Grid (all voices visible at once) */
+    for (int gv = 0; gv < total_v; gv++) {
+        int vx, vy, vw, vh;
+        gui_dense_voice_rect(total_v, gv, &vx, &vy, &vw, &vh);
+        int c_idx = 0, lv = 0;
+        if (!rack_map_voice(&snap, gv, &c_idx, &lv)) continue;
+        const ChipSlot *cs = &snap.chips[c_idx];
+        bool selected = (gui->active_voice == gv);
+        bool gate_on = rack_get_voice_gate(&snap, gv);
+        bool muted = rack_is_voice_muted(&snap, gv);
+
+        fill_rect(r, vx, vy, vw, vh, gate_on ? (Color){26, 46, 52, 255} : C_PANEL);
+        draw_rect(r, vx, vy, vw, vh, gate_on ? C_GREEN : (selected ? C_CYAN : C_BORDER));
+
+        char nbuf[16];
+        double hz = rack_get_voice_freq_hz(&snap, gv);
+        sid_hz_to_note_name(hz, nbuf, sizeof(nbuf));
+
+        char top[32];
+        snprintf(top, sizeof(top), "V%-2d %s", gv + 1, nbuf);
+        draw_text(r, vx + 6, vy + 5, top, gate_on ? C_GREEN : (selected ? C_CYAN : C_TEXT), 1);
+
+        fill_rect(r, vx + vw - 22, vy + 4, 18, 14, muted ? (Color){145, 40, 50, 255} : C_BG);
+        draw_rect(r, vx + vw - 22, vy + 4, 18, 14, muted ? C_AMBER : C_BORDER);
+        draw_text(r, vx + vw - 17, vy + 7, "M", muted ? C_TEXT : C_DIM, 1);
+
+        char sub[32];
+        if (cs->type == CHIP_SID) {
+            uint8_t ctrl = cs->sid.regs[lv * 7 + 4];
+            uint8_t pan = cs->sid.regs[30 + lv];
+            const char *w = (ctrl & SID_CTRL_NOISE) ? "NOI" :
+                            (ctrl & SID_CTRL_PULSE) ? "PLS" :
+                            (ctrl & SID_CTRL_SAW)   ? "SAW" :
+                            (ctrl & SID_CTRL_TRI)   ? "TRI" : "---";
+            snprintf(sub, sizeof(sub), "%s P:%3u", w, pan);
+        } else {
+            snprintf(sub, sizeof(sub), "%s", chip_type_name(cs->type));
+        }
+        draw_text(r, vx + 6, vy + 21, sub, gate_on ? C_AMBER : C_DIM, 1);
+
+        if (vh >= 52 && cs->type == CHIP_SID) {
+            uint8_t ad = cs->sid.regs[lv * 7 + 5];
+            uint8_t sr = cs->sid.regs[lv * 7 + 6];
+            char env[24];
+            snprintf(env, sizeof(env), "ADSR %X%X%X%X", (ad >> 4) & 0xF, ad & 0xF, (sr >> 4) & 0xF, sr & 0xF);
+            draw_text(r, vx + 6, vy + 36, env, C_DIM, 1);
+        }
+    }
+    } else {
     /* 4. Three Voice Cards (for active voice_bank) */
     for (int slot = 0; slot < 3; slot++) {
         int gv = gui->voice_bank * 3 + slot;
@@ -2825,6 +2945,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
             int knob_x = vx + 12 + (pan * 162) / 255;
             fill_rect(r, knob_x, vy + 130, 8, 18, stereo ? C_CYAN : C_DIM);
         }
+    }
     }
 
     /* 5 & 6: Spectrum/Register Map (PLAYER) OR 16-Step Sequencer (CREATE) */
@@ -3021,8 +3142,9 @@ void gui_render(GuiState *gui, CliContext *cli) {
     fill_rect(r, 16, 506, 1008, 130, C_PANEL);
     draw_rect(r, 16, 506, 1008, 130, C_BORDER);
 
-    int view_chip = 0, dummy_lv = 0;
-    rack_map_voice(&snap, gui->voice_bank * 3, &view_chip, &dummy_lv);
+    int view_chip = gui->live_chip;
+    if (view_chip < 0) view_chip = 0;
+    if (view_chip >= snap.num_chips) view_chip = snap.num_chips - 1;
     if (snap.chips[view_chip].type == CHIP_SID) {
         char rtitle[96];
         snprintf(rtitle, sizeof(rtitle), "LIVE SID+ REGISTER MAP (Chip %d: %s)  [$D400-$D420]",
@@ -3063,6 +3185,15 @@ void gui_render(GuiState *gui, CliContext *cli) {
             }
             draw_text(r, rx + 8, ry + 9, info, on ? C_GREEN : C_DIM, 1);
         }
+    }
+    if (snap.num_chips > 1) {
+        char clbl[24];
+        snprintf(clbl, sizeof(clbl), "CHIP %d/%d", view_chip + 1, snap.num_chips);
+        fill_rect(r, 896, 510, 22, 16, C_ACCENT); draw_rect(r, 896, 510, 22, 16, C_BORDER);
+        draw_text(r, 903, 514, "<", C_TEXT, 1);
+        draw_text(r, 924, 514, clbl, C_AMBER, 1);
+        fill_rect(r, 996, 510, 22, 16, C_ACCENT); draw_rect(r, 996, 510, 22, 16, C_BORDER);
+        draw_text(r, 1003, 514, ">", C_TEXT, 1);
     }
     } /* end PLAYER bottom */
     } /* end !ANALYSIS */

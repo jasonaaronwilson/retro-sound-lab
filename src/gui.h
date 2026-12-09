@@ -112,8 +112,9 @@ typedef struct {
     uint8_t       inspect_regs[33];
     int           scr_selected_line;
 
-    /* Player quick browser scroll */
+    /* Player quick browser scroll & live register map chip selector */
     int           quick_scroll;
+    int           live_chip;
 
     /* Create mode: interactive filter drag + 16-step sequencer */
     bool          filter_drag_fc;
