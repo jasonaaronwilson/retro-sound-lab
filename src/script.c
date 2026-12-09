@@ -140,6 +140,19 @@ static bool parse_atom_value(const char *s, BitfieldId field, uint32_t *out, dou
         return false;
     }
 
+    if (field == BF_PW && strchr(s, '%') != NULL) {
+        double pct = strtod(s, &end);
+        if (end != s && *end == '%' && end[1] == '\0') {
+            if (pct < 0.0) pct = 0.0;
+            if (pct > 100.0) pct = 100.0;
+            long pw = (long)(pct * 4096.0 / 100.0 + 0.5);
+            if (pw > 4095) pw = 4095;
+            *out = (uint32_t)pw;
+            return true;
+        }
+        return false;
+    }
+
     unsigned long v = 0;
     if (s[0] == '$') {
         if (!s[1]) return false;

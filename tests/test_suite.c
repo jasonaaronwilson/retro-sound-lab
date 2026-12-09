@@ -156,7 +156,7 @@ static void test_examples_and_cycle_script(void) {
     const char *rel_txt =
         "chip = SID;\n"
         "clock_hz = 1000000;\n"
-        "cycle(100) { v1.freq = A5 - 0.50Hz; v2.freq = C#4 + 1.25Hz; }\n"
+        "cycle(100) { v1.freq = A5 - 0.50Hz; v2.freq = C#4 + 1.25Hz; v1.pw = 50%; v2.pw = 25%; }\n"
         "+ cycle(1000) { v1.ctrl = $21; }\n"
         "+ milli(10) { v1.ctrl = $20; }\n";
     assert(script_parse_text(sc, rack, rel_txt, err, sizeof(err)));
@@ -165,6 +165,11 @@ static void test_examples_and_cycle_script(void) {
     assert(fabs(sc->blocks[1].trig_cycles - 1100.0) < 1e-9);
     assert(fabs(sc->blocks[2].trig_cycles - 1100.0) < 1e-9);
     assert(fabs(sc->blocks[2].trig_milli - 10.0) < 1e-9);
+    sc->loaded = true;
+    sc->running = true;
+    script_seek(sc, rack, 0.001);
+    assert(rack->chips[0].sid.regs[2] == 0x00 && rack->chips[0].sid.regs[3] == 0x08);
+    assert(rack->chips[0].sid.regs[9] == 0x00 && rack->chips[0].sid.regs[10] == 0x04);
 
     /* Verify loading a >256 KB .rslab file succeeds */
     const char *big_path = "/tmp/rslab_large_test.rslab";

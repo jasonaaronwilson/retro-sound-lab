@@ -608,6 +608,28 @@ static void sb_append_freq_val(StrBuf *sb, uint16_t freq, uint32_t clock_hz) {
     }
 }
 
+static void sb_append_pw_val(StrBuf *sb, uint16_t pw) {
+    pw &= 0x0FFF;
+    double pct = (double)pw * 100.0 / 4096.0;
+    long ipct = (long)(pct + 0.5);
+    long rt_int = (long)((double)ipct * 4096.0 / 100.0 + 0.5);
+    if (rt_int > 4095) rt_int = 4095;
+    if (rt_int == pw) {
+        sb_appendf(sb, "%ld%%", ipct);
+        return;
+    }
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%.1f", pct);
+    double p1 = strtod(buf, NULL);
+    long rt1 = (long)(p1 * 4096.0 / 100.0 + 0.5);
+    if (rt1 > 4095) rt1 = 4095;
+    if (rt1 == pw) {
+        sb_appendf(sb, "%.1f%%", p1);
+    } else {
+        sb_appendf(sb, "%.2f%%", pct);
+    }
+}
+
 static void sb_emit_cycle_block(StrBuf *sb, uint64_t cyc, const char *body) {
     char hdr[48];
     snprintf(hdr, sizeof(hdr), "cycle(%llu) {", (unsigned long long)cyc);
@@ -916,7 +938,7 @@ bool sidfile_import_cycles_to_rslab(
                     in_init = 0;
                 }
                 sb_appendf(&init_blk,
-                           " v%d.freq = $0000; v%d.pw = $0000;"
+                           " v%d.freq = $0000; v%d.pw = 0%%;"
                            " v%d.wave = WAVE_OFF; v%d.gate = 0; v%d.sync = 0; v%d.ring = 0; v%d.test = 0;"
                            " v%d.attack = 0; v%d.decay = 0; v%d.sustain = 0; v%d.release = 0;",
                            vn, vn, vn, vn, vn, vn, vn, vn, vn, vn, vn);
@@ -995,7 +1017,9 @@ bool sidfile_import_cycles_to_rslab(
                             sb_appendf(&line, ";");
                         } else {
                             uint16_t pw = (uint16_t)(((uint16_t)(hi & 0x0F) << 8) | lo);
-                            sb_appendf(&line, " v%d.pw = $%04X;", vn, pw);
+                            sb_appendf(&line, " v%d.pw = ", vn);
+                            sb_append_pw_val(&line, pw);
+                            sb_appendf(&line, ";");
                         }
                     } else {
                         fc_lo[chip] = lo;
