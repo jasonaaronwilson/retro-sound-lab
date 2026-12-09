@@ -142,3 +142,35 @@ stream:
   16-bit writes (`vN.freq`, `vN.pw`, `filter.cutoff`).
 - Redundant writes of the same value to a register are eliminated.
 
+---
+
+## 8. Exporting `.rslab` to `.sid` (Current & TBD)
+
+### Current PSID v2 Exporter
+
+`SAVE...` with a `.sid` extension (or `savesid`) simulates the loaded
+`.rslab` script at **50 Hz PAL** (`20 ms/frame`, capped at 60 seconds
+and a ~48 KB event stream at `$1080`) and writes a standard PSID v2
+file with an embedded 6502 player at `$1000`. Because it samples at 50
+Hz frame boundaries and stores raw `(delta_frames, reg, val)` events,
+it works best for short, frame-rate `.rslab` tunes.
+
+### Dense Bytecode / Cycle-Exact Export (TBD)
+
+Compiling long or cycle-exact `cycle(N)` scripts back into standalone
+6502 (or Z80 / 68k) machine code is still **TBD**. The `// Bytecode
+stats: mov8=..., mov16=..., nop16=...` footer emitted by the
+cycle-exact importer highlights the core constraint: an unrolled
+linear stream of `NOP` + `MOV` instructions for a dense 60-second SID
+tune easily reaches **85–110 KB**, which will not fit in a stock C64's
+64 KB RAM.
+
+Bridging that gap will likely require a compact bytecode VM in 6502 assembly:
+
+- Pattern reuse (`CALL` / LZ77 back-references) to re-compress the
+  repeating musical structures that unrolling expanded.
+- Packing the 5-bit SID register (`0..24`) or 3-bit 16-bit pair
+  (`0..6`) into the opcode byte (`2 B` / `3 B` instead of `3 B` / `4
+  B`).
+- Variable-length delays (`1 B` short `NOP`s and a `1 B` `WAIT_VBI`
+  opcode instead of `3 B` `nop16` everywhere).
