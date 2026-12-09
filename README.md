@@ -1,46 +1,51 @@
 # Retro Sound Lab
 
-This is a vibe-coded (fully AI coded so far with my direction) sound
-*laboratory* for retro computer sound synthesis with a neutral format
-focused on timing and bashing bits into retro sound chips (with
-readability hacks).
+This is a sound *laboratory* for retro computer sound synthesis which
+means playing and analyzing existing retro sound formats (current only
+SID files) or using the simpler rslab format to create your own retro
+sound compositions. For new compositions, we aren't limited to actual
+hardware: you may configure an imaginary retro "rack" of retro sound
+synthesis chips to create compositions for imaginary machines. Whereas
+even the simplest C64 BASIC sound program is typically very hard to
+understand, the higher level rslab format is quite readable for folks
+with some knowledge of the hardware and concepts.
 
 If you just want to play ".sid" files from the High Voltage SID
 Collection (https://www.hvsc.c64.org/), then there are probably better
 options for your system. My guestimate is that we can play way more
-than half of them but definitely more like 80% (basic and MUS formats
-plus files that really want to run on a fully emulated C64 or the real
-deal hardware).
+than half of them (basic and MUS formats plus files that really want
+to run on a fully emulated C64 or the real deal hardware). More
+investigation is required but I've already used this tool to
+understand some existing creations.
 
 ## Purpose
 
-What this tool and its source code might help with is *why does this
-sound so good* and *how _did_ they do that*?
+The most import reason I have to use rslab is to answer the question
+*why does this sound so good* and *how _did_ they do that*?
 
-Once a song is loaded, the Analysis button lets you examine either the
-disassembly (of the initial program, fancy self-modifying code isn't
-handled yet) as well as the "unrolled" rslab file that should produce
-a similar sound and may eventually allow exporting a 6502, z80, 68K,
-etc. (WAIT and POKE).
+Once a song is loaded, the Analysis button lets you examine the
+simpler rslab script. For low level hackers, you can also examine the
+incoming assembly language code.
 
 ### Big Caveats
 
 Since ".sid" files are (apparently) never ending programs that loop, I
 can't yet tell when a "loop" actually happens (in some cases I could
-already with a bit of code, but not in general). This is very
-analogous to the "halting problem" but I think we might be able
-guesstimate this anyways for many ".sid" tunes.
+already with a bit of code, but not in general). In theory this is
+analogous to the "halting problem" but there are heuristics that
+attempt to find what the looping behavior is which will probably need
+to be improved over time.
 
 ## Why Try Retro Sound Lab
 
 If you want to see what songs you *could* create on an imaginary
 machine with 8 SID chips, you have come to the right place though
 nothing really helps you compose them yet (give me more time, I have
-an AI dialed into this mission). If you've produced such a beast, I
-would love to put that into a Creative Commons sub-directory so that
-people can play with that out of the box! Your two SID chips for left
-and two SID chips for right might be just the composition some retro
-nerd really needed to hear.
+an AI dialed into this mission). If you've produced such a beast of a
+song, I would love to put that into a Creative Commons sub-directory
+so that people can play with that out of the box! Your two SID chips
+for left and two SID chips for right might be just the composition
+some retro nerd really needed to hear.
 
 # Best Input Source
 
@@ -51,7 +56,8 @@ You can save an rslab file from a SID file that sounds about right
 (some minor cycle inaccuracies, probably not more than a real machine
 might do while RAM refreshes, unknown of the effect on real hardware,
 other players etc.) or even a ".wav" file to bring your retro sound to
-the real world. (.wav is easily converted to mp3, etc.)
+the modern age and share without needing special programs since .wav
+files are easily converted to mp3, etc.
 
 ## Analysis
 
