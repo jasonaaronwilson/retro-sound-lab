@@ -1481,19 +1481,6 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (pt_in(mx, my, 622, 8, 78, 24)) { gui->mode = GUI_MODE_CREATE; return true; }
         if (pt_in(mx, my, 706, 8, 64, 24)) { gui->rack_dialog_open = true; return true; }
 
-        /* 5. SID Header & Warning button */
-        if (pt_in(mx, my, 778, 8, 68, 24)) {
-            SDL_LockMutex(cli->lock);
-            bool has_hdr = (cli->script->sid_header_report != NULL || cli->script->sid_warning[0] != '\0');
-            SDL_UnlockMutex(cli->lock);
-            if (has_hdr) {
-                gui->hdr_dialog_open = true;
-            } else {
-                snprintf(gui->status_msg, sizeof(gui->status_msg), "Load a .sid file first to view its header.");
-            }
-            return true;
-        }
-
         /* Vol - / + */
         if (pt_in(mx, my, 960, 8, 24, 24)) {
             SDL_LockMutex(cli->lock);
@@ -1591,6 +1578,17 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             }
             if (pt_in(mx, my, 238, 124, 90, 22)) {
                 gui_reimport_analysis(gui, cli);
+                return true;
+            }
+            if (pt_in(mx, my, 336, 124, 68, 22)) {
+                SDL_LockMutex(cli->lock);
+                bool has_hdr = (cli->script->sid_header_report != NULL || cli->script->sid_warning[0] != '\0');
+                SDL_UnlockMutex(cli->lock);
+                if (has_hdr) {
+                    gui->hdr_dialog_open = true;
+                } else {
+                    snprintf(gui->status_msg, sizeof(gui->status_msg), "Load a .sid file first to view its header.");
+                }
                 return true;
             }
             if (pt_in(mx, my, 28, 156, 194, 22)) {
@@ -1920,22 +1918,6 @@ void gui_render(GuiState *gui, CliContext *cli) {
     draw_rect(r, 706, 8, 64, 24, C_CYAN);
     draw_text(r, 722, 16, "RACK", C_CYAN, 1);
 
-    /* 5. SID Header / Malformed Warning indicator button */
-    bool has_hdr = false, has_warn = false;
-    SDL_LockMutex(cli->lock);
-    has_hdr = (cli->script->sid_header_report != NULL);
-    has_warn = (cli->script->sid_warning[0] != '\0');
-    SDL_UnlockMutex(cli->lock);
-    if (has_warn) {
-        fill_rect(r, 778, 8, 68, 24, (Color){155, 50, 28, 255});
-        draw_rect(r, 778, 8, 68, 24, C_AMBER);
-        draw_text(r, 792, 16, "WARN!", C_AMBER, 1);
-    } else {
-        fill_rect(r, 778, 8, 68, 24, has_hdr ? C_ACCENT : C_BG);
-        draw_rect(r, 778, 8, 68, 24, has_hdr ? C_CYAN : C_BORDER);
-        draw_text(r, 799, 16, "HDR", has_hdr ? C_CYAN : C_DIM, 1);
-    }
-
     /* Volume */
     char vbuf[24];
     snprintf(vbuf, sizeof(vbuf), "VOL:%2d", vol);
@@ -2021,7 +2003,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
             draw_text(r, 34, ry + 4, rowtxt, gui->browser_entries[idx].is_dir ? C_AMBER : C_TEXT, 1);
         }
     } else if (gui->mode == GUI_MODE_ANALYSIS) {
-        draw_text(r, 28, 84, "ANALYSIS & BYTECODE EXPORT", C_AMBER, 1);
+        draw_text(r, 28, 84, "ANALYSIS IO", C_AMBER, 1);
         char psum[96] = "6502: (No .sid loaded)";
         if (gui->dis_listing.count > 2) {
             for (int k = 0; k < gui->dis_listing.count && k < 6; k++) {
@@ -2044,6 +2026,21 @@ void gui_render(GuiState *gui, CliContext *cli) {
 
         fill_rect(r, 238, 124, 90, 22, (Color){24, 95, 55, 255}); draw_rect(r, 238, 124, 90, 22, C_GREEN);
         draw_text(r, 246, 131, "RE-IMPORT", C_TEXT, 1);
+
+        bool has_hdr = false, has_warn = false;
+        SDL_LockMutex(cli->lock);
+        has_hdr = (cli->script->sid_header_report != NULL);
+        has_warn = (cli->script->sid_warning[0] != '\0');
+        SDL_UnlockMutex(cli->lock);
+        if (has_warn) {
+            fill_rect(r, 336, 124, 68, 22, (Color){155, 50, 28, 255});
+            draw_rect(r, 336, 124, 68, 22, C_AMBER);
+            draw_text(r, 350, 131, "WARN!", C_AMBER, 1);
+        } else {
+            fill_rect(r, 336, 124, 68, 22, has_hdr ? C_ACCENT : C_BG);
+            draw_rect(r, 336, 124, 68, 22, has_hdr ? C_CYAN : C_BORDER);
+            draw_text(r, 357, 131, "HDR", has_hdr ? C_CYAN : C_DIM, 1);
+        }
 
         /* View switcher: RSLAB Script (.rslab) vs. 6502 Assembly */
         bool show_scr = gui->analysis_show_script;
