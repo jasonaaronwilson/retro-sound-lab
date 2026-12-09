@@ -83,7 +83,6 @@ typedef struct {
 
     /* RSlab time-point register inspector (Analysis -> SoundScript) */
     double        inspect_time_sec;
-    bool          inspect_dragging;
     int           inspect_chip;
     bool          inspect_valid;
     ChipType      inspect_chip_type;

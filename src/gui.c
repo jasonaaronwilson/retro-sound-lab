@@ -1009,15 +1009,12 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
     if (ev->type == SDL_MOUSEMOTION) {
         if (gui->scrubbing) {
             scrub_to_x(cli, ev->motion.x);
-            return true;
-        }
-        if (gui->inspect_dragging && gui->mode == GUI_MODE_ANALYSIS && gui->analysis_show_script) {
-            double frac = (double)(ev->motion.x - 528) / 488.0;
-            if (frac < 0.0) frac = 0.0; if (frac > 1.0) frac = 1.0;
-            SDL_LockMutex(cli->lock);
-            double tot = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
-            SDL_UnlockMutex(cli->lock);
-            gui_eval_rslab_at_time(gui, cli, frac * tot);
+            if (gui->mode == GUI_MODE_ANALYSIS && gui->analysis_show_script) {
+                SDL_LockMutex(cli->lock);
+                double t = cli->script->elapsed_sec;
+                SDL_UnlockMutex(cli->lock);
+                gui_eval_rslab_at_time(gui, cli, t);
+            }
             return true;
         }
         if (gui->filter_drag_fc && gui->mode == GUI_MODE_CREATE) {
@@ -1072,6 +1069,12 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (pt_in(mx, my, 370, 42, 480, 26)) {
             gui->scrubbing = true;
             scrub_to_x(cli, mx);
+            if (gui->mode == GUI_MODE_ANALYSIS && gui->analysis_show_script) {
+                SDL_LockMutex(cli->lock);
+                double t = cli->script->elapsed_sec;
+                SDL_UnlockMutex(cli->lock);
+                gui_eval_rslab_at_time(gui, cli, t);
+            }
             return true;
         }
 
@@ -1233,7 +1236,10 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             }
             if (pt_in(mx, my, 186, 156, 178, 22)) {
                 gui->analysis_show_script = true;
-                if (!gui->inspect_valid) gui_eval_rslab_at_time(gui, cli, gui->inspect_time_sec);
+                SDL_LockMutex(cli->lock);
+                double t = cli->script->elapsed_sec;
+                SDL_UnlockMutex(cli->lock);
+                gui_eval_rslab_at_time(gui, cli, t);
                 return true;
             }
             if (gui->analysis_show_script) {
@@ -1251,18 +1257,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                     gui_eval_rslab_at_time(gui, cli, gui->inspect_time_sec);
                     return true;
                 }
-                /* Time-point selector bar */
-                if (pt_in(mx, my, 528, 96, 488, 20)) {
-                    gui->inspect_dragging = true;
-                    double frac = (double)(mx - 528) / 488.0;
-                    if (frac < 0.0) frac = 0.0; if (frac > 1.0) frac = 1.0;
-                    SDL_LockMutex(cli->lock);
-                    double tot = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
-                    SDL_UnlockMutex(cli->lock);
-                    gui_eval_rslab_at_time(gui, cli, frac * tot);
-                    return true;
-                }
-                /* Click on a SoundScript line to jump inspector to that timestamp */
+                /* Click on a SoundScript line to move main scrubber & inspect registers */
                 if (pt_in(mx, my, 22, 254, 996, 376)) {
                     int row = (my - 258) / 14;
                     int idx = gui->scr_scroll + row;
@@ -1271,9 +1266,13 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                         SDL_LockMutex(cli->lock);
                         double bpm = cli->script->bpm;
                         double clk = cli->script->clock_hz;
-                        SDL_UnlockMutex(cli->lock);
                         double t = 0.0;
-                        if (gui_parse_line_time_sec(gui->scr_listing.lines[idx], bpm, clk, &t)) {
+                        bool has_t = gui_parse_line_time_sec(gui->scr_listing.lines[idx], bpm, clk, &t);
+                        if (has_t && cli->script->loaded) {
+                            script_seek(cli->script, cli->rack, t);
+                        }
+                        SDL_UnlockMutex(cli->lock);
+                        if (has_t) {
                             gui_eval_rslab_at_time(gui, cli, t);
                         }
                     }
@@ -1459,7 +1458,6 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
 
     if (ev->type == SDL_MOUSEBUTTONUP && ev->button.button == SDL_BUTTON_LEFT) {
         gui->scrubbing = false;
-        gui->inspect_dragging = false;
         gui->filter_drag_fc = false;
         gui->filter_drag_res = false;
     }
@@ -1738,8 +1736,8 @@ void gui_render(GuiState *gui, CliContext *cli) {
     fill_rect(r, 520, 76, 504, 142, C_PANEL);
     draw_rect(r, 520, 76, 504, 142, C_BORDER);
     if (gui->mode == GUI_MODE_ANALYSIS && gui->analysis_show_script) {
-        if (!gui->inspect_valid) gui_eval_rslab_at_time(gui, cli, gui->inspect_time_sec);
-        draw_text(r, 528, 82, "RSLAB TIME-POINT REGISTER INSPECTOR", C_CYAN, 1);
+        if (!gui->inspect_valid) gui_eval_rslab_at_time(gui, cli, doc_elapsed);
+        draw_text(r, 528, 84, "REGISTER INSPECTOR", C_CYAN, 1);
 
         char clbl[24];
         snprintf(clbl, sizeof(clbl), "CHIP %d/%d", gui->inspect_chip + 1, snap.num_chips);
@@ -1748,15 +1746,6 @@ void gui_render(GuiState *gui, CliContext *cli) {
         draw_text(r, 924, 84, clbl, C_AMBER, 1);
         fill_rect(r, 998, 80, 22, 16, C_ACCENT); draw_rect(r, 998, 80, 22, 16, C_BORDER);
         draw_text(r, 1005, 84, ">", C_TEXT, 1);
-
-        /* Time-point selector bar */
-        fill_rect(r, 528, 100, 488, 14, C_BG);
-        draw_rect(r, 528, 100, 488, 14, C_BORDER);
-        double frac = (doc_total > 0.0) ? (gui->inspect_time_sec / doc_total) : 0.0;
-        if (frac < 0.0) frac = 0.0; if (frac > 1.0) frac = 1.0;
-        int fw = (int)(frac * 484.0);
-        if (fw > 0) fill_rect(r, 530, 102, fw, 10, C_CYAN);
-        fill_rect(r, 528 + (int)(frac * 482.0), 98, 6, 18, C_TEXT);
 
         if (gui->inspect_valid && gui->inspect_chip_type == CHIP_SID) {
             const uint8_t *rg = gui->inspect_regs;
@@ -1767,7 +1756,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
                 char vline[80];
                 snprintf(vline, sizeof(vline), "V%d: F=$%04X  PW=$%03X  CR=$%02X  AD=$%02X  SR=$%02X",
                          v + 1, freq, pw, rg[b + 4], rg[b + 5], rg[b + 6]);
-                draw_text(r, 528, 122 + v * 16, vline, (rg[b + 4] & 1) ? C_GREEN : C_TEXT, 1);
+                draw_text(r, 528, 110 + v * 18, vline, (rg[b + 4] & 1) ? C_GREEN : C_TEXT, 1);
             }
             uint16_t fc = (uint16_t)(((uint16_t)rg[0x16] << 3) | (rg[0x15] & 0x07));
             uint8_t res = (rg[0x17] >> 4) & 0x0F;
@@ -1777,12 +1766,12 @@ void gui_render(GuiState *gui, CliContext *cli) {
             char fline[80];
             snprintf(fline, sizeof(fline), "FLT: CUT=$%03X (%4u)  RES=%2u  MD=%X  RT=%X  VOL=%2u",
                      fc, fc, res, md, rt, vol2);
-            draw_text(r, 528, 172, fline, C_AMBER, 1);
+            draw_text(r, 528, 168, fline, C_AMBER, 1);
         } else {
-            draw_text(r, 528, 134, "Non-SID chip or no script loaded.", C_DIM, 1);
+            draw_text(r, 528, 124, "Non-SID chip or no script loaded.", C_DIM, 1);
         }
         char tline[80];
-        snprintf(tline, sizeof(tline), "t = %.3fs / %.3fs   [Click bar or script line]",
+        snprintf(tline, sizeof(tline), "t = %.3fs / %.3fs   [Click scrubber or script line]",
                  gui->inspect_time_sec, doc_total);
         draw_text(r, 528, 194, tline, C_DIM, 1);
     } else if (gui->mode == GUI_MODE_ANALYSIS && has_sid) {
