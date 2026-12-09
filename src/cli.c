@@ -419,7 +419,7 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
             if (out_buf) snprintf(out_buf, out_len, "Usage: %s <file.sid> [song] [secs]", is_loadsidc ? "loadsidc" : "loadsid");
             return true;
         }
-        long song = 0, secs = 60;
+        long song = 0, secs = 0;
         if (argc >= 3) parse_num(argv[2], &song);
         if (argc >= 4) parse_num(argv[3], &secs);
 
@@ -495,9 +495,13 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         SDL_UnlockMutex(ctx->lock);
 
         if (ok) {
-            if (out_buf) snprintf(out_buf, out_len, "SID '%s' by %s (%d frames -> .rslab)",
-                                  info.name[0] ? info.name : argv[1],
-                                  info.author[0] ? info.author : "Unknown", nblk);
+            if (out_buf) {
+                double tot_s = info.fps > 0 ? (double)info.total_frames / info.fps : 0.0;
+                snprintf(out_buf, out_len, "SID '%s' by %s (%d blks, %.1fs %s)",
+                         info.name[0] ? info.name : argv[1],
+                         info.author[0] ? info.author : "Unknown",
+                         nblk, tot_s, info.loop_method[0] ? info.loop_method : "");
+            }
         } else {
             if (out_buf) snprintf(out_buf, out_len, "Converted parse error: %s", err);
         }
@@ -582,7 +586,7 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
                                   is_sid2c ? "sid2rslabc" : "sid2rslab");
             return true;
         }
-        long song = 0, secs = 60;
+        long song = 0, secs = 0;
         if (argc >= 4) parse_num(argv[3], &song);
         if (argc >= 5) parse_num(argv[4], &secs);
         char *rslab_txt = NULL;

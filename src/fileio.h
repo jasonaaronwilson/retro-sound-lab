@@ -17,6 +17,12 @@ typedef struct {
     char     released[33];
     bool     is_ntsc;
     uint16_t second_sid_addr; /* 0 if single SID */
+    bool     loop_detected;
+    char     loop_method[32];
+    int      intro_frames;
+    int      loop_frames;
+    int      total_frames;
+    int      fps;
 } SidFileInfo;
 
 /*

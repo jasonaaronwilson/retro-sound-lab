@@ -427,6 +427,7 @@ typedef struct {
     uint16_t         second_sid;
     const Cpu6502   *cpu;
     uint64_t         frame_base_cycles;
+    uint8_t          cur_sid[2][25];
     CycleWriteEvent *events;
     int              count;
     int              cap;
@@ -445,6 +446,7 @@ static void cycle_capture_hook(void *userdata, uint16_t addr, uint8_t val) {
         r = addr & 0x1F;
     }
     if (chip < 0 || r < 0 || r >= 25) return;
+    ctx->cur_sid[chip][r] = val;
 
     if (ctx->count >= ctx->cap) {
         int ncap = ctx->cap ? ctx->cap * 2 : 4096;
@@ -574,6 +576,67 @@ static int sb_append_sid_reg_diff(
     return added;
 }
 
+static inline uint64_t mix64(uint64_t x) {
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return x;
+}
+
+static void hash_cpu_state(const Cpu6502 *cpu, uint64_t *out_h1, uint64_t *out_h2) {
+    uint64_t h1 = 0xcbf29ce484222325ULL;
+    uint64_t h2 = 0x9e3779b97f4a7c15ULL;
+    uint64_t regs = ((uint64_t)cpu->a) | ((uint64_t)cpu->x << 8) |
+                    ((uint64_t)cpu->y << 16) | ((uint64_t)cpu->sp << 24) |
+                    ((uint64_t)cpu->p << 32);
+    h1 = mix64(h1 ^ regs);
+    h2 = mix64(h2 + regs);
+    const uint64_t *w = (const uint64_t *)(const void *)cpu->mem;
+    for (int i = 0; i < 8192; i++) {
+        uint64_t v = w[i];
+        h1 = (h1 ^ v) * 0x100000001b3ULL;
+        h2 = mix64(h2 ^ (v + (uint64_t)i));
+    }
+    *out_h1 = h1;
+    *out_h2 = h2;
+}
+
+static uint64_t hash_sid_regs(const uint8_t cur_sid[2][25], int num_chips) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (int c = 0; c < num_chips; c++) {
+        for (int r = 0; r < 25; r++) {
+            h ^= cur_sid[c][r];
+            h *= 0x100000001b3ULL;
+        }
+    }
+    return mix64(h);
+}
+
+static bool sid_is_silent(const uint8_t cur_sid[2][25], int num_chips) {
+    for (int c = 0; c < num_chips; c++) {
+        if ((cur_sid[c][24] & 0x0F) == 0) continue;
+        if ((cur_sid[c][4] & 0x01) || (cur_sid[c][11] & 0x01) || (cur_sid[c][18] & 0x01)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+typedef struct {
+    uint64_t h1;
+    uint64_t h2;
+    int32_t  frame;
+    bool     used;
+} CpuStateEntry;
+
+typedef struct {
+    uint64_t wh;
+    int32_t  frame;
+    bool     used;
+} SidWinEntry;
+
 bool sidfile_import_cycles_to_rslab(
     const char *path,
     int song_num,
@@ -606,18 +669,121 @@ bool sidfile_import_cycles_to_rslab(
     cap.frame_base_cycles = 0;
     cpu6502_jsr(&cpu, init_addr, 500000);
 
-    int dur_sec = (seconds > 0) ? seconds : 60;
+    int dur_sec = (seconds > 0) ? seconds : 300;
     int fps = info.is_ntsc ? 60 : 50;
     uint64_t frame_cycles = info.is_ntsc ? 17050ULL : 19656ULL;
     uint32_t clock_hz = info.is_ntsc ? 1022727U : 985248U;
-    int total_frames = dur_sec * fps;
+    int max_frames = dur_sec * fps;
+    int num_chips = (info.second_sid_addr != 0) ? 2 : 1;
 
-    for (int fr = 0; fr < total_frames; fr++) {
+    const size_t HT_SIZE = 65536;
+    CpuStateEntry *ht_cpu = (CpuStateEntry *)calloc(HT_SIZE, sizeof(CpuStateEntry));
+    SidWinEntry *ht_sid = (SidWinEntry *)calloc(HT_SIZE, sizeof(SidWinEntry));
+    uint64_t *sid_hashes = (uint64_t *)calloc((size_t)max_frames, sizeof(uint64_t));
+
+    int total_frames = max_frames;
+    int silent_run = 0;
+    bool saw_sound = false;
+    const int win_len = 2 * fps; /* 2-second SID register window */
+    snprintf(info.loop_method, sizeof(info.loop_method), "max-duration");
+    info.fps = fps;
+
+    for (int fr = 0; fr < max_frames; fr++) {
+        /* Tier 1: Exact 6502 machine state hash before play() */
+        if (ht_cpu && play_addr != 0) {
+            uint64_t h1 = 0, h2 = 0;
+            hash_cpu_state(&cpu, &h1, &h2);
+            size_t slot = (size_t)h1 & (HT_SIZE - 1);
+            bool matched = false;
+            while (ht_cpu[slot].used) {
+                if (ht_cpu[slot].h1 == h1 && ht_cpu[slot].h2 == h2) {
+                    int prev_fr = ht_cpu[slot].frame;
+                    if (fr - prev_fr >= 10 && saw_sound) {
+                        info.loop_detected = true;
+                        snprintf(info.loop_method, sizeof(info.loop_method), "exact-6502-state");
+                        info.intro_frames = prev_fr;
+                        info.loop_frames = fr - prev_fr;
+                        total_frames = fr;
+                        matched = true;
+                    }
+                    break;
+                }
+                slot = (slot + 1) & (HT_SIZE - 1);
+            }
+            if (matched) break;
+            if (!ht_cpu[slot].used) {
+                ht_cpu[slot] = (CpuStateEntry){ .h1 = h1, .h2 = h2, .frame = fr, .used = true };
+            }
+        }
+
         cap.frame_base_cycles = (uint64_t)(fr + 1) * frame_cycles;
         cpu.cycles = 0;
         if (play_addr != 0) {
             cpu6502_jsr(&cpu, play_addr, 100000);
         }
+
+        /* Tier 2: Silence-end and SID register stream window match */
+        if (sid_is_silent(cap.cur_sid, num_chips)) {
+            silent_run++;
+            if (saw_sound && silent_run >= 3 * fps) {
+                info.loop_detected = true;
+                snprintf(info.loop_method, sizeof(info.loop_method), "silence-end");
+                total_frames = fr - silent_run + fps;
+                if (total_frames < 1) total_frames = 1;
+                info.intro_frames = total_frames;
+                info.loop_frames = 0;
+                break;
+            }
+        } else {
+            silent_run = 0;
+            saw_sound = true;
+        }
+
+        if (sid_hashes && ht_sid) {
+            sid_hashes[fr] = hash_sid_regs(cap.cur_sid, num_chips);
+            if (fr >= win_len - 1 && saw_sound && silent_run < win_len) {
+                uint64_t wh = 0xcbf29ce484222325ULL;
+                for (int k = fr - win_len + 1; k <= fr; k++) {
+                    wh = mix64(wh ^ sid_hashes[k]);
+                }
+                size_t slot = (size_t)wh & (HT_SIZE - 1);
+                bool matched = false;
+                while (ht_sid[slot].used) {
+                    if (ht_sid[slot].wh == wh) {
+                        int prev_fr = ht_sid[slot].frame;
+                        if (fr - prev_fr >= win_len &&
+                            memcmp(&sid_hashes[fr - win_len + 1],
+                                   &sid_hashes[prev_fr - win_len + 1],
+                                   (size_t)win_len * sizeof(uint64_t)) == 0) {
+                            info.loop_detected = true;
+                            snprintf(info.loop_method, sizeof(info.loop_method), "sid-reg-window");
+                            info.intro_frames = prev_fr - win_len + 1;
+                            info.loop_frames = fr - prev_fr;
+                            total_frames = fr - win_len + 1;
+                            if (total_frames < 1) total_frames = 1;
+                            matched = true;
+                            break;
+                        }
+                    }
+                    slot = (slot + 1) & (HT_SIZE - 1);
+                }
+                if (matched) break;
+                if (!ht_sid[slot].used) {
+                    ht_sid[slot] = (SidWinEntry){ .wh = wh, .frame = fr, .used = true };
+                }
+            }
+        }
+    }
+
+    free(ht_cpu);
+    free(ht_sid);
+    free(sid_hashes);
+    info.total_frames = total_frames;
+
+    /* Trim any captured events beyond total_frames (e.g. from Tier 2 lookback) */
+    uint64_t max_cyc = (uint64_t)(total_frames + 1) * frame_cycles;
+    while (cap.count > 0 && cap.events[cap.count - 1].cycle >= max_cyc) {
+        cap.count--;
     }
 
     if (cap.oom) {
@@ -652,7 +818,12 @@ bool sidfile_import_cycles_to_rslab(
     sb_appendf(&sb, "// Converted from HVSC %s v%u (cycle-exact NOP/MOV stream)\n", info.magic, info.version);
     sb_appendf(&sb, "// Title:    %s\n", info.name);
     sb_appendf(&sb, "// Author:   %s\n", info.author);
-    sb_appendf(&sb, "// Released: %s\n\n", info.released);
+    sb_appendf(&sb, "// Released: %s\n", info.released);
+    sb_appendf(&sb, "// Loop:     %s (intro=%.2fs [%d fr], loop=%.2fs [%d fr], total=%.2fs)\n\n",
+               info.loop_method,
+               (double)info.intro_frames / fps, info.intro_frames,
+               (double)info.loop_frames / fps, info.loop_frames,
+               (double)info.total_frames / fps);
 
     if (info.second_sid_addr != 0) {
         sb_appendf(&sb, "chip[0] = SID, LEFT;\nchip[1] = SID, RIGHT;\n");
@@ -678,7 +849,6 @@ bool sidfile_import_cycles_to_rslab(
     memset(prev_valid, 1, sizeof(prev_valid));
 
     /* Cycle 0 init block: explicitly initialize all registers of all chips */
-    int num_chips = (info.second_sid_addr != 0) ? 2 : 1;
     {
         StrBuf init_blk = {0};
         int in_init = 0;
