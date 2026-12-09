@@ -484,6 +484,7 @@ bool gui_init(GuiState *gui) {
     gui->voice_bank = 0;
     gui->analysis_sample_frames = sidfile_use_sample_frames();
     gui->analysis_window = 256;
+    gui->analysis_show_script = true;
     gui->scr_selected_line = -1;
     gui->seq_bpm = 120;
     for (int s = 0; s < 16; s++) {
@@ -1470,16 +1471,16 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 gui_reimport_analysis(gui, cli);
                 return true;
             }
-            if (pt_in(mx, my, 28, 156, 150, 22)) {
-                gui->analysis_show_script = false;
-                return true;
-            }
-            if (pt_in(mx, my, 186, 156, 178, 22)) {
+            if (pt_in(mx, my, 28, 156, 178, 22)) {
                 gui->analysis_show_script = true;
                 SDL_LockMutex(cli->lock);
                 double t = cli->script->elapsed_sec;
                 SDL_UnlockMutex(cli->lock);
                 gui_eval_rslab_at_time(gui, cli, t);
+                return true;
+            }
+            if (pt_in(mx, my, 214, 156, 150, 22)) {
+                gui->analysis_show_script = false;
                 return true;
             }
             if (gui->analysis_show_script) {
@@ -1922,17 +1923,17 @@ void gui_render(GuiState *gui, CliContext *cli) {
         fill_rect(r, 238, 124, 90, 22, (Color){24, 95, 55, 255}); draw_rect(r, 238, 124, 90, 22, C_GREEN);
         draw_text(r, 246, 131, "RE-IMPORT", C_TEXT, 1);
 
-        /* View switcher: 6502 Assembly vs. SoundScript (.rslab) */
+        /* View switcher: SoundScript (.rslab) vs. 6502 Assembly */
         bool show_scr = gui->analysis_show_script;
-        fill_rect(r, 28, 156, 150, 22, !show_scr ? (Color){36, 62, 102, 255} : C_BG);
-        draw_rect(r, 28, 156, 150, 22, !show_scr ? C_AMBER : C_BORDER);
-        draw_text(r, 44, 163, "6502 ASSEMBLY", !show_scr ? C_AMBER : C_DIM, 1);
-        if (!show_scr) fill_rect(r, 44, 173, 13 * 8, 2, C_AMBER);
+        fill_rect(r, 28, 156, 178, 22, show_scr ? (Color){36, 62, 102, 255} : C_BG);
+        draw_rect(r, 28, 156, 178, 22, show_scr ? C_CYAN : C_BORDER);
+        draw_text(r, 42, 163, "SOUNDSCRIPT (.rslab)", show_scr ? C_CYAN : C_DIM, 1);
+        if (show_scr) fill_rect(r, 42, 173, 19 * 8, 2, C_CYAN);
 
-        fill_rect(r, 186, 156, 178, 22, show_scr ? (Color){36, 62, 102, 255} : C_BG);
-        draw_rect(r, 186, 156, 178, 22, show_scr ? C_CYAN : C_BORDER);
-        draw_text(r, 200, 163, "SOUNDSCRIPT (.rslab)", show_scr ? C_CYAN : C_DIM, 1);
-        if (show_scr) fill_rect(r, 200, 173, 19 * 8, 2, C_CYAN);
+        fill_rect(r, 214, 156, 150, 22, !show_scr ? (Color){36, 62, 102, 255} : C_BG);
+        draw_rect(r, 214, 156, 150, 22, !show_scr ? C_AMBER : C_BORDER);
+        draw_text(r, 230, 163, "6502 ASSEMBLY", !show_scr ? C_AMBER : C_DIM, 1);
+        if (!show_scr) fill_rect(r, 230, 173, 13 * 8, 2, C_AMBER);
 
         /* Bytecode footer summary if present */
         if (gui->scr_listing.count > 0) {
