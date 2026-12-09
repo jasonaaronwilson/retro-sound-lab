@@ -1,0 +1,693 @@
+// Giacomo Puccini — "Nessun dorma" (Turandot, Act III, Public Domain)
+// 15-Voice Orchestral & Operatic Stage Arrangement (5x SID)
+//
+// Stage Panning (Audience Perspective: 0=Left .. 128=Center .. 255=Right):
+//   Center (126..130): v1 Solo Tenor (SAW), v2 Tenor Chorus/Vibrato (PULSE 50% +1.2Hz)
+//   Stage Left (24..48): v3 Violins I, v5 Harp, v4 Violins II
+//   Center-Left (80..96): v6 Flute/Oboe, v7 Violas
+//   Center-Right (156..176): v8 French Horns, v9 Cellos
+//   Stage Right (208..235): v10 Trombones, v11 Double Basses, v12 Timpani
+//   Upstage Chorus (64/128/192): v13 Sopranos, v14 Altos/Tenors, v15 Basses
+
+chips = 5 * SID;
+stereo = STEREO_ON;
+bpm = 60;
+loop_beats = 72;
+vol = 15;
+
+beat(0) {
+    // Solo Tenor: bright unmuffled SAW + detuned PULSE unison, high sustain
+    v1.pan = 128; v1.wave = SAW; v1.attack = 2; v1.decay = 4; v1.sustain = 15; v1.release = 6;
+    v2.pan = 126; v2.wave = PULSE; v2.pw = 50%; v2.attack = 2; v2.decay = 4; v2.sustain = 14; v2.release = 6;
+    // Stage Left Strings & Harp (gentle sustain so Tenor leads cleanly)
+    v3.pan = 24;  v3.wave = SAW; v3.attack = 5; v3.decay = 6; v3.sustain = 4; v3.release = 6;
+    v4.pan = 48;  v4.wave = SAW; v4.attack = 5; v4.decay = 6; v4.sustain = 3; v4.release = 6;
+    v5.pan = 32;  v5.wave = TRI; v5.attack = 0; v5.decay = 6; v5.sustain = 1; v5.release = 4;
+    v6.pan = 80;  v6.wave = TRI; v6.attack = 3; v6.decay = 5; v6.sustain = 4; v6.release = 5;
+    v7.pan = 96;  v7.wave = PULSE; v7.pw = 30%; v7.attack = 4; v7.decay = 6; v7.sustain = 3; v7.release = 5;
+}
+beat(0) {
+    v8.pan = 156; v8.wave = PULSE; v8.pw = 45%; v8.attack = 4; v8.decay = 5; v8.sustain = 4; v8.release = 5;
+    v9.pan = 176; v9.wave = SAW; v9.attack = 4; v9.decay = 6; v9.sustain = 4; v9.release = 6;
+    v10.pan = 208; v10.wave = SAW; v10.attack = 3; v10.decay = 5; v10.sustain = 5; v10.release = 6;
+    v11.pan = 224; v11.wave = TRI; v11.attack = 2; v11.decay = 6; v11.sustain = 6; v11.release = 6;
+    v12.pan = 235; v12.wave = NOISE; v12.attack = 0; v12.decay = 5; v12.sustain = 0; v12.release = 3;
+    v13.pan = 64;  v13.wave = PULSE; v13.pw = 25%; v13.attack = 6; v13.decay = 5; v13.sustain = 4; v13.release = 6;
+    v14.pan = 128; v14.wave = PULSE; v14.pw = 40%; v14.attack = 6; v14.decay = 5; v14.sustain = 4; v14.release = 6;
+    v15.pan = 192; v15.wave = SAW; v15.attack = 6; v15.decay = 5; v15.sustain = 4; v15.release = 6;
+    filter.mode = FILTER_OFF;
+}
+
+beat(0) {
+    v11.freq = G2; v11.gate = 1; v9.freq = B2; v9.gate = 1;
+    v7.freq = D3; v7.gate = 1; v4.freq = G3; v4.gate = 1; v3.freq = B3; v3.gate = 1;
+    v5.freq = G3; v5.gate = 1;
+}
+beat(0.325) { v5.gate = 0; }
+beat(0.5) { v5.freq = B3; v5.gate = 1; }
+beat(0.825) { v5.gate = 0; }
+beat(1) { v5.freq = D4; v5.gate = 1; }
+beat(1.325) { v5.gate = 0; }
+beat(1.5) { v5.freq = G4; v5.gate = 1; }
+beat(1.76) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(1.8) { v11.gate = 0; v9.gate = 0; }
+beat(1.825) { v5.gate = 0; }
+beat(2) {
+    v11.freq = D2; v11.gate = 1; v9.freq = A2; v9.gate = 1;
+    v7.freq = D3; v7.gate = 1; v4.freq = F#3; v4.gate = 1; v3.freq = A3; v3.gate = 1;
+    v5.freq = D3; v5.gate = 1;
+}
+beat(2.325) { v5.gate = 0; }
+beat(2.5) { v5.freq = F#3; v5.gate = 1; }
+beat(2.825) { v5.gate = 0; }
+beat(3) { v5.freq = A3; v5.gate = 1; }
+beat(3.325) { v5.gate = 0; }
+beat(3.5) { v5.freq = D4; v5.gate = 1; }
+beat(3.76) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(3.8) { v11.gate = 0; v9.gate = 0; }
+beat(3.825) { v5.gate = 0; }
+beat(4) {
+    v11.freq = G2; v11.gate = 1; v9.freq = D3; v9.gate = 1;
+    v7.freq = G3; v7.gate = 1; v4.freq = B3; v4.gate = 1; v3.freq = D4; v3.gate = 1;
+    v5.freq = G3; v5.gate = 1;
+    v1.freq = D4; v1.gate = 1; v2.freq = D4 + 1.20Hz; v2.gate = 1;
+}
+beat(4.325) { v5.gate = 0; }
+beat(4.47) { v1.gate = 0; v2.gate = 0; }
+beat(4.5) {
+    v5.freq = B3; v5.gate = 1;
+    v1.freq = G4; v1.gate = 1; v2.freq = G4 + 1.20Hz; v2.gate = 1;
+}
+beat(4.825) { v5.gate = 0; }
+beat(4.97) { v1.gate = 0; v2.gate = 0; }
+beat(5) {
+    v5.freq = D4; v5.gate = 1;
+    v1.freq = B4; v1.gate = 1; v2.freq = B4 + 1.20Hz; v2.gate = 1;
+}
+beat(5.325) { v5.gate = 0; }
+beat(5.5) { v5.freq = G4; v5.gate = 1; }
+beat(5.825) { v5.gate = 0; }
+beat(6) { v5.freq = B4; v5.gate = 1; }
+beat(6.325) { v5.gate = 0; }
+beat(6.41) { v1.gate = 0; v2.gate = 0; }
+beat(6.5) {
+    v5.freq = G4; v5.gate = 1;
+    v1.freq = A4; v1.gate = 1; v2.freq = A4 + 1.20Hz; v2.gate = 1;
+}
+beat(6.825) { v5.gate = 0; }
+beat(6.97) { v1.gate = 0; v2.gate = 0; }
+beat(7) {
+    v5.freq = D4; v5.gate = 1;
+    v1.freq = G4; v1.gate = 1; v2.freq = G4 + 1.20Hz; v2.gate = 1;
+}
+beat(7.325) { v5.gate = 0; }
+beat(7.5) { v5.freq = B3; v5.gate = 1; }
+beat(7.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(7.6) { v11.gate = 0; v9.gate = 0; }
+beat(7.825) { v5.gate = 0; }
+beat(7.94) { v1.gate = 0; v2.gate = 0; }
+beat(8) {
+    v11.freq = C2; v11.gate = 1; v9.freq = G2; v9.gate = 1;
+    v7.freq = E3; v7.gate = 1; v4.freq = G3; v4.gate = 1; v3.freq = C4; v3.gate = 1;
+    v5.freq = C3; v5.gate = 1;
+    v1.freq = E4; v1.gate = 1; v2.freq = E4 + 1.20Hz; v2.gate = 1;
+}
+beat(8.325) { v5.gate = 0; }
+beat(8.5) { v5.freq = E3; v5.gate = 1; }
+beat(8.825) { v5.gate = 0; }
+beat(9) { v5.freq = G3; v5.gate = 1; }
+beat(9.325) { v5.gate = 0; }
+beat(9.41) { v1.gate = 0; v2.gate = 0; }
+beat(9.5) {
+    v5.freq = C4; v5.gate = 1;
+    v1.freq = G4; v1.gate = 1; v2.freq = G4 + 1.20Hz; v2.gate = 1;
+}
+beat(9.825) { v5.gate = 0; }
+beat(9.97) { v1.gate = 0; v2.gate = 0; }
+beat(10) {
+    v5.freq = E4; v5.gate = 1;
+    v1.freq = A4; v1.gate = 1; v2.freq = A4 + 1.20Hz; v2.gate = 1;
+}
+beat(10.325) { v5.gate = 0; }
+beat(10.47) { v1.gate = 0; v2.gate = 0; }
+beat(10.5) {
+    v5.freq = C4; v5.gate = 1;
+    v1.freq = B4; v1.gate = 1; v2.freq = B4 + 1.20Hz; v2.gate = 1;
+}
+beat(10.825) { v5.gate = 0; }
+beat(11) { v5.freq = G3; v5.gate = 1; }
+beat(11.325) { v5.gate = 0; }
+beat(11.5) { v5.freq = E3; v5.gate = 1; }
+beat(11.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(11.6) { v11.gate = 0; v9.gate = 0; }
+beat(11.825) { v5.gate = 0; }
+beat(11.91) { v1.gate = 0; v2.gate = 0; }
+beat(12) {
+    v11.freq = A1; v11.gate = 1; v9.freq = E2; v9.gate = 1;
+    v7.freq = C3; v7.gate = 1; v4.freq = E3; v4.gate = 1; v3.freq = A3; v3.gate = 1;
+    v5.freq = A2; v5.gate = 1;
+    v1.freq = B4; v1.gate = 1; v2.freq = B4 + 1.20Hz; v2.gate = 1;
+}
+beat(12.325) { v5.gate = 0; }
+beat(12.47) { v1.gate = 0; v2.gate = 0; }
+beat(12.5) {
+    v5.freq = E3; v5.gate = 1;
+    v1.freq = C5; v1.gate = 1; v2.freq = C5 + 1.20Hz; v2.gate = 1;
+}
+beat(12.825) { v5.gate = 0; }
+beat(12.97) { v1.gate = 0; v2.gate = 0; }
+beat(13) {
+    v5.freq = A3; v5.gate = 1;
+    v1.freq = D5; v1.gate = 1; v2.freq = D5 + 1.20Hz; v2.gate = 1;
+}
+beat(13.325) { v5.gate = 0; }
+beat(13.5) { v5.freq = C4; v5.gate = 1; }
+beat(13.825) { v5.gate = 0; }
+beat(14) { v5.freq = E4; v5.gate = 1; }
+beat(14.325) { v5.gate = 0; }
+beat(14.41) { v1.gate = 0; v2.gate = 0; }
+beat(14.5) {
+    v5.freq = C4; v5.gate = 1;
+    v1.freq = C5; v1.gate = 1; v2.freq = C5 + 1.20Hz; v2.gate = 1;
+}
+beat(14.825) { v5.gate = 0; }
+beat(14.97) { v1.gate = 0; v2.gate = 0; }
+beat(15) {
+    v5.freq = A3; v5.gate = 1;
+    v1.freq = B4; v1.gate = 1; v2.freq = B4 + 1.20Hz; v2.gate = 1;
+}
+beat(15.325) { v5.gate = 0; }
+beat(15.5) { v5.freq = E3; v5.gate = 1; }
+beat(15.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(15.6) { v11.gate = 0; v9.gate = 0; }
+beat(15.825) { v5.gate = 0; }
+beat(15.94) { v1.gate = 0; v2.gate = 0; }
+beat(16) {
+    v11.freq = D2; v11.gate = 1; v9.freq = A2; v9.gate = 1;
+    v7.freq = F#3; v7.gate = 1; v4.freq = A3; v4.gate = 1; v3.freq = D4; v3.gate = 1;
+    v5.freq = D3; v5.gate = 1;
+    v1.freq = A4; v1.gate = 1; v2.freq = A4 + 1.20Hz; v2.gate = 1;
+}
+beat(16.325) { v5.gate = 0; }
+beat(16.5) { v5.freq = F#3; v5.gate = 1; }
+beat(16.825) { v5.gate = 0; }
+beat(17) { v5.freq = A3; v5.gate = 1; }
+beat(17.325) { v5.gate = 0; }
+beat(17.5) { v5.freq = D4; v5.gate = 1; }
+beat(17.825) { v5.gate = 0; }
+beat(17.88) { v1.gate = 0; v2.gate = 0; }
+beat(18) {
+    v5.freq = F#4; v5.gate = 1;
+    v1.freq = F#4; v1.gate = 1; v2.freq = F#4 + 1.20Hz; v2.gate = 1;
+}
+beat(18.325) { v5.gate = 0; }
+beat(18.5) { v5.freq = D4; v5.gate = 1; }
+beat(18.825) { v5.gate = 0; }
+beat(18.94) { v1.gate = 0; v2.gate = 0; }
+beat(19) {
+    v5.freq = A3; v5.gate = 1;
+    v1.freq = D4; v1.gate = 1; v2.freq = D4 + 1.20Hz; v2.gate = 1;
+}
+beat(19.325) { v5.gate = 0; }
+beat(19.5) { v5.freq = F#3; v5.gate = 1; }
+beat(19.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(19.6) { v11.gate = 0; v9.gate = 0; }
+beat(19.825) { v5.gate = 0; }
+beat(19.94) { v1.gate = 0; v2.gate = 0; }
+beat(20) {
+    v11.freq = E2; v11.gate = 1; v9.freq = B2; v9.gate = 1;
+    v7.freq = G3; v7.gate = 1; v4.freq = B3; v4.gate = 1; v3.freq = E4; v3.gate = 1;
+    v5.freq = E3; v5.gate = 1;
+    v6.freq = E4; v6.gate = 1; v8.freq = B2; v8.gate = 1;
+    v1.freq = G4; v1.gate = 1; v2.freq = G4 + 1.20Hz; v2.gate = 1;
+}
+beat(20.325) { v5.gate = 0; }
+beat(20.5) { v5.freq = G3; v5.gate = 1; }
+beat(20.825) { v5.gate = 0; }
+beat(20.94) { v1.gate = 0; v2.gate = 0; }
+beat(21) {
+    v5.freq = B3; v5.gate = 1;
+    v1.freq = B4; v1.gate = 1; v2.freq = B4 + 1.20Hz; v2.gate = 1;
+}
+beat(21.325) { v5.gate = 0; }
+beat(21.5) { v5.freq = E4; v5.gate = 1; }
+beat(21.825) { v5.gate = 0; }
+beat(21.94) { v1.gate = 0; v2.gate = 0; }
+beat(22) {
+    v5.freq = G4; v5.gate = 1;
+    v1.freq = E5; v1.gate = 1; v2.freq = E5 + 1.20Hz; v2.gate = 1;
+}
+beat(22.325) { v5.gate = 0; }
+beat(22.5) { v5.freq = E4; v5.gate = 1; }
+beat(22.825) { v5.gate = 0; }
+beat(23) { v5.freq = B3; v5.gate = 1; }
+beat(23.325) { v5.gate = 0; }
+beat(23.4) { v6.gate = 0; v8.gate = 0; }
+beat(23.5) { v5.freq = G3; v5.gate = 1; }
+beat(23.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(23.6) { v11.gate = 0; v9.gate = 0; }
+beat(23.825) { v5.gate = 0; }
+beat(23.88) { v1.gate = 0; v2.gate = 0; }
+beat(24) {
+    v11.freq = B1; v11.gate = 1; v9.freq = F#2; v9.gate = 1;
+    v7.freq = D3; v7.gate = 1; v4.freq = F#3; v4.gate = 1; v3.freq = D4; v3.gate = 1;
+    v5.freq = B2; v5.gate = 1;
+    v6.freq = D4; v6.gate = 1; v8.freq = F#2; v8.gate = 1;
+    v1.freq = D5; v1.gate = 1; v2.freq = D5 + 1.20Hz; v2.gate = 1;
+}
+beat(24.325) { v5.gate = 0; }
+beat(24.5) { v5.freq = D3; v5.gate = 1; }
+beat(24.825) { v5.gate = 0; }
+beat(25) { v5.freq = F#3; v5.gate = 1; }
+beat(25.325) { v5.gate = 0; }
+beat(25.41) { v1.gate = 0; v2.gate = 0; }
+beat(25.5) {
+    v5.freq = B3; v5.gate = 1;
+    v1.freq = C#5; v1.gate = 1; v2.freq = C#5 + 1.20Hz; v2.gate = 1;
+}
+beat(25.825) { v5.gate = 0; }
+beat(25.97) { v1.gate = 0; v2.gate = 0; }
+beat(26) {
+    v5.freq = D4; v5.gate = 1;
+    v1.freq = B4; v1.gate = 1; v2.freq = B4 + 1.20Hz; v2.gate = 1;
+}
+beat(26.325) { v5.gate = 0; }
+beat(26.5) { v5.freq = B3; v5.gate = 1; }
+beat(26.825) { v5.gate = 0; }
+beat(27) { v5.freq = F#3; v5.gate = 1; }
+beat(27.325) { v5.gate = 0; }
+beat(27.4) { v6.gate = 0; v8.gate = 0; }
+beat(27.5) { v5.freq = D3; v5.gate = 1; }
+beat(27.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(27.6) { v11.gate = 0; v9.gate = 0; }
+beat(27.825) { v5.gate = 0; }
+beat(27.88) { v1.gate = 0; v2.gate = 0; }
+beat(28) {
+    v11.freq = C2; v11.gate = 1; v9.freq = G2; v9.gate = 1;
+    v7.freq = E3; v7.gate = 1; v4.freq = G3; v4.gate = 1; v3.freq = E4; v3.gate = 1;
+    v5.freq = C3; v5.gate = 1;
+    v6.freq = E4; v6.gate = 1; v8.freq = G2; v8.gate = 1;
+    v1.freq = C5; v1.gate = 1; v2.freq = C5 + 1.20Hz; v2.gate = 1;
+}
+beat(28.325) { v5.gate = 0; }
+beat(28.5) { v5.freq = E3; v5.gate = 1; }
+beat(28.825) { v5.gate = 0; }
+beat(28.94) { v1.gate = 0; v2.gate = 0; }
+beat(29) {
+    v5.freq = G3; v5.gate = 1;
+    v1.freq = D5; v1.gate = 1; v2.freq = D5 + 1.20Hz; v2.gate = 1;
+}
+beat(29.325) { v5.gate = 0; }
+beat(29.5) { v5.freq = C4; v5.gate = 1; }
+beat(29.825) { v5.gate = 0; }
+beat(29.94) { v1.gate = 0; v2.gate = 0; }
+beat(30) {
+    v5.freq = E4; v5.gate = 1;
+    v1.freq = E5; v1.gate = 1; v2.freq = E5 + 1.20Hz; v2.gate = 1;
+}
+beat(30.325) { v5.gate = 0; }
+beat(30.5) { v5.freq = C4; v5.gate = 1; }
+beat(30.825) { v5.gate = 0; }
+beat(31) { v5.freq = G3; v5.gate = 1; }
+beat(31.325) { v5.gate = 0; }
+beat(31.4) { v6.gate = 0; v8.gate = 0; }
+beat(31.41) { v1.gate = 0; v2.gate = 0; }
+beat(31.5) {
+    v5.freq = E3; v5.gate = 1;
+    v1.freq = G5; v1.gate = 1; v2.freq = G5 + 1.20Hz; v2.gate = 1;
+}
+beat(31.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(31.6) { v11.gate = 0; v9.gate = 0; }
+beat(31.825) { v5.gate = 0; }
+beat(31.97) { v1.gate = 0; v2.gate = 0; }
+beat(32) {
+    v11.freq = D2; v11.gate = 1; v9.freq = A2; v9.gate = 1;
+    v7.freq = F#3; v7.gate = 1; v4.freq = A3; v4.gate = 1; v3.freq = D4; v3.gate = 1;
+    v5.freq = D3; v5.gate = 1;
+    v6.freq = D4; v6.gate = 1; v8.freq = A2; v8.gate = 1;
+    v1.freq = F#5; v1.gate = 1; v2.freq = F#5 + 1.20Hz; v2.gate = 1;
+}
+beat(32.325) { v5.gate = 0; }
+beat(32.5) { v5.freq = F#3; v5.gate = 1; }
+beat(32.825) { v5.gate = 0; }
+beat(33) { v5.freq = A3; v5.gate = 1; }
+beat(33.325) { v5.gate = 0; }
+beat(33.5) { v5.freq = D4; v5.gate = 1; }
+beat(33.825) { v5.gate = 0; }
+beat(33.88) { v1.gate = 0; v2.gate = 0; }
+beat(34) {
+    v5.freq = F#4; v5.gate = 1;
+    v1.freq = D5; v1.gate = 1; v2.freq = D5 + 1.20Hz; v2.gate = 1;
+}
+beat(34.325) { v5.gate = 0; }
+beat(34.5) { v5.freq = D4; v5.gate = 1; }
+beat(34.825) { v5.gate = 0; }
+beat(35) { v5.freq = A3; v5.gate = 1; }
+beat(35.325) { v5.gate = 0; }
+beat(35.4) { v6.gate = 0; v8.gate = 0; }
+beat(35.5) { v5.freq = F#3; v5.gate = 1; }
+beat(35.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(35.6) { v11.gate = 0; v9.gate = 0; }
+beat(35.825) { v5.gate = 0; }
+beat(35.88) { v1.gate = 0; v2.gate = 0; }
+beat(36) {
+    v11.freq = G2; v11.gate = 1; v9.freq = D3; v9.gate = 1;
+    v7.freq = B3; v7.gate = 1; v4.freq = D4; v4.gate = 1; v3.freq = G4; v3.gate = 1;
+    v5.freq = G3; v5.gate = 1;
+    v6.freq = G4; v6.gate = 1; v8.freq = D3; v8.gate = 1;
+    v10.freq = G2; v10.gate = 1;
+    v13.freq = G4; v13.gate = 1; v14.freq = D4; v14.gate = 1; v15.freq = D3; v15.gate = 1;
+    v12.freq = G1; v12.gate = 1;
+    v1.freq = G4; v1.gate = 1; v2.freq = G4 + 1.20Hz; v2.gate = 1;
+}
+beat(36.22) { v12.gate = 0; }
+beat(36.325) { v5.gate = 0; }
+beat(36.5) { v5.freq = B3; v5.gate = 1; }
+beat(36.825) { v5.gate = 0; }
+beat(36.94) { v1.gate = 0; v2.gate = 0; }
+beat(37) {
+    v5.freq = D4; v5.gate = 1;
+    v1.freq = A4; v1.gate = 1; v2.freq = A4 + 1.20Hz; v2.gate = 1;
+}
+beat(37.325) { v5.gate = 0; }
+beat(37.5) { v5.freq = G4; v5.gate = 1; }
+beat(37.825) { v5.gate = 0; }
+beat(37.94) { v1.gate = 0; v2.gate = 0; }
+beat(38) {
+    v5.freq = B4; v5.gate = 1;
+    v1.freq = B4; v1.gate = 1; v2.freq = B4 + 1.20Hz; v2.gate = 1;
+}
+beat(38.325) { v5.gate = 0; }
+beat(38.5) { v5.freq = D5; v5.gate = 1; }
+beat(38.825) { v5.gate = 0; }
+beat(39) { v5.freq = B4; v5.gate = 1; }
+beat(39.325) { v5.gate = 0; }
+beat(39.4) { v6.gate = 0; v8.gate = 0; }
+beat(39.5) { v5.freq = G4; v5.gate = 1; }
+beat(39.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(39.6) {
+    v11.gate = 0; v9.gate = 0;
+    v10.gate = 0; v13.gate = 0; v14.gate = 0; v15.gate = 0;
+}
+beat(39.825) { v5.gate = 0; }
+beat(39.88) { v1.gate = 0; v2.gate = 0; }
+beat(40) {
+    v11.freq = E2; v11.gate = 1; v9.freq = B2; v9.gate = 1;
+    v7.freq = G3; v7.gate = 1; v4.freq = E4; v4.gate = 1; v3.freq = G4; v3.gate = 1;
+    v5.freq = E3; v5.gate = 1;
+    v6.freq = G4; v6.gate = 1; v8.freq = B2; v8.gate = 1;
+    v10.freq = E2; v10.gate = 1;
+    v13.freq = G4; v13.gate = 1; v14.freq = E4; v14.gate = 1; v15.freq = B2; v15.gate = 1;
+    v12.freq = G1; v12.gate = 1;
+    v1.freq = B4; v1.gate = 1; v2.freq = B4 + 1.20Hz; v2.gate = 1;
+}
+beat(40.22) { v12.gate = 0; }
+beat(40.325) { v5.gate = 0; }
+beat(40.5) { v5.freq = G3; v5.gate = 1; }
+beat(40.825) { v5.gate = 0; }
+beat(40.94) { v1.gate = 0; v2.gate = 0; }
+beat(41) {
+    v5.freq = B3; v5.gate = 1;
+    v1.freq = E5; v1.gate = 1; v2.freq = E5 + 1.20Hz; v2.gate = 1;
+}
+beat(41.325) { v5.gate = 0; }
+beat(41.5) { v5.freq = E4; v5.gate = 1; }
+beat(41.825) { v5.gate = 0; }
+beat(41.94) { v1.gate = 0; v2.gate = 0; }
+beat(42) {
+    v5.freq = G4; v5.gate = 1;
+    v1.freq = G5; v1.gate = 1; v2.freq = G5 + 1.20Hz; v2.gate = 1;
+}
+beat(42.325) { v5.gate = 0; }
+beat(42.5) { v5.freq = B4; v5.gate = 1; }
+beat(42.825) { v5.gate = 0; }
+beat(43) { v5.freq = G4; v5.gate = 1; }
+beat(43.325) { v5.gate = 0; }
+beat(43.4) { v6.gate = 0; v8.gate = 0; }
+beat(43.5) { v5.freq = E4; v5.gate = 1; }
+beat(43.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(43.6) {
+    v11.gate = 0; v9.gate = 0;
+    v10.gate = 0; v13.gate = 0; v14.gate = 0; v15.gate = 0;
+}
+beat(43.825) { v5.gate = 0; }
+beat(43.88) { v1.gate = 0; v2.gate = 0; }
+beat(44) {
+    v11.freq = C2; v11.gate = 1; v9.freq = G2; v9.gate = 1;
+    v7.freq = E3; v7.gate = 1; v4.freq = C4; v4.gate = 1; v3.freq = E4; v3.gate = 1;
+    v5.freq = C3; v5.gate = 1;
+    v6.freq = E4; v6.gate = 1; v8.freq = G2; v8.gate = 1;
+    v10.freq = C2; v10.gate = 1;
+    v13.freq = E4; v13.gate = 1; v14.freq = C4; v14.gate = 1; v15.freq = G2; v15.gate = 1;
+    v12.freq = G1; v12.gate = 1;
+    v1.freq = E5; v1.gate = 1; v2.freq = E5 + 1.20Hz; v2.gate = 1;
+}
+beat(44.22) { v12.gate = 0; }
+beat(44.325) { v5.gate = 0; }
+beat(44.5) { v5.freq = E3; v5.gate = 1; }
+beat(44.825) { v5.gate = 0; }
+beat(45) { v5.freq = G3; v5.gate = 1; }
+beat(45.325) { v5.gate = 0; }
+beat(45.41) { v1.gate = 0; v2.gate = 0; }
+beat(45.5) {
+    v5.freq = C4; v5.gate = 1;
+    v1.freq = D5; v1.gate = 1; v2.freq = D5 + 1.20Hz; v2.gate = 1;
+}
+beat(45.825) { v5.gate = 0; }
+beat(45.97) { v1.gate = 0; v2.gate = 0; }
+beat(46) {
+    v5.freq = E4; v5.gate = 1;
+    v1.freq = C5; v1.gate = 1; v2.freq = C5 + 1.20Hz; v2.gate = 1;
+}
+beat(46.325) { v5.gate = 0; }
+beat(46.5) { v5.freq = G4; v5.gate = 1; }
+beat(46.825) { v5.gate = 0; }
+beat(47) { v5.freq = E4; v5.gate = 1; }
+beat(47.325) { v5.gate = 0; }
+beat(47.4) { v6.gate = 0; v8.gate = 0; }
+beat(47.5) { v5.freq = C4; v5.gate = 1; }
+beat(47.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(47.6) {
+    v11.gate = 0; v9.gate = 0;
+    v10.gate = 0; v13.gate = 0; v14.gate = 0; v15.gate = 0;
+}
+beat(47.825) { v5.gate = 0; }
+beat(47.88) { v1.gate = 0; v2.gate = 0; }
+beat(48) {
+    v11.freq = D2; v11.gate = 1; v9.freq = A2; v9.gate = 1;
+    v7.freq = F#3; v7.gate = 1; v4.freq = D4; v4.gate = 1; v3.freq = F#4; v3.gate = 1;
+    v5.freq = D3; v5.gate = 1;
+    v6.freq = F#4; v6.gate = 1; v8.freq = A2; v8.gate = 1;
+    v10.freq = D2; v10.gate = 1;
+    v13.freq = F#4; v13.gate = 1; v14.freq = D4; v14.gate = 1; v15.freq = A2; v15.gate = 1;
+    v12.freq = G1; v12.gate = 1;
+    v1.freq = D5; v1.gate = 1; v2.freq = D5 + 1.20Hz; v2.gate = 1;
+}
+beat(48.22) { v12.gate = 0; }
+beat(48.325) { v5.gate = 0; }
+beat(48.5) { v5.freq = F#3; v5.gate = 1; }
+beat(48.825) { v5.gate = 0; }
+beat(49) { v5.freq = A3; v5.gate = 1; }
+beat(49.325) { v5.gate = 0; }
+beat(49.5) { v5.freq = D4; v5.gate = 1; }
+beat(49.825) { v5.gate = 0; }
+beat(49.88) { v1.gate = 0; v2.gate = 0; }
+beat(50) {
+    v5.freq = F#4; v5.gate = 1;
+    v1.freq = F#5; v1.gate = 1; v2.freq = F#5 + 1.20Hz; v2.gate = 1;
+}
+beat(50.325) { v5.gate = 0; }
+beat(50.5) { v5.freq = A4; v5.gate = 1; }
+beat(50.825) { v5.gate = 0; }
+beat(51) { v5.freq = F#4; v5.gate = 1; }
+beat(51.325) { v5.gate = 0; }
+beat(51.4) { v6.gate = 0; v8.gate = 0; }
+beat(51.5) { v5.freq = D4; v5.gate = 1; }
+beat(51.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(51.6) {
+    v11.gate = 0; v9.gate = 0;
+    v10.gate = 0; v13.gate = 0; v14.gate = 0; v15.gate = 0;
+}
+beat(51.825) { v5.gate = 0; }
+beat(51.88) { v1.gate = 0; v2.gate = 0; }
+beat(52) {
+    v11.freq = G2; v11.gate = 1; v9.freq = D3; v9.gate = 1;
+    v7.freq = B3; v7.gate = 1; v4.freq = D4; v4.gate = 1; v3.freq = G4; v3.gate = 1;
+    v5.freq = G3; v5.gate = 1;
+    v6.freq = G4; v6.gate = 1; v8.freq = D3; v8.gate = 1;
+    v10.freq = G2; v10.gate = 1;
+    v13.freq = G4; v13.gate = 1; v14.freq = D4; v14.gate = 1; v15.freq = D3; v15.gate = 1;
+    v12.freq = G1; v12.gate = 1;
+    v1.freq = D5; v1.gate = 1; v2.freq = D5 + 1.20Hz; v2.gate = 1;
+}
+beat(52.22) { v12.gate = 0; }
+beat(52.325) { v5.gate = 0; }
+beat(52.47) { v1.gate = 0; v2.gate = 0; }
+beat(52.5) {
+    v5.freq = B3; v5.gate = 1;
+    v1.freq = E5; v1.gate = 1; v2.freq = E5 + 1.20Hz; v2.gate = 1;
+}
+beat(52.825) { v5.gate = 0; }
+beat(52.97) { v1.gate = 0; v2.gate = 0; }
+beat(53) {
+    v5.freq = D4; v5.gate = 1;
+    v1.freq = F#5; v1.gate = 1; v2.freq = F#5 + 1.20Hz; v2.gate = 1;
+}
+beat(53.325) { v5.gate = 0; }
+beat(53.47) { v1.gate = 0; v2.gate = 0; }
+beat(53.5) {
+    v5.freq = G4; v5.gate = 1;
+    v1.freq = G5; v1.gate = 1; v2.freq = G5 + 1.20Hz; v2.gate = 1;
+}
+beat(53.825) { v5.gate = 0; }
+beat(53.97) { v1.gate = 0; v2.gate = 0; }
+beat(54) {
+    v5.freq = B4; v5.gate = 1;
+    v12.freq = D2; v12.gate = 1;
+    v1.freq = A5; v1.gate = 1; v2.freq = A5 + 1.20Hz; v2.gate = 1;
+}
+beat(54.22) { v12.gate = 0; }
+beat(54.325) { v5.gate = 0; }
+beat(54.5) { v5.freq = D5; v5.gate = 1; }
+beat(54.825) { v5.gate = 0; }
+beat(54.94) { v1.gate = 0; v2.gate = 0; }
+beat(55) {
+    v5.freq = G5; v5.gate = 1;
+    v1.freq = B5; v1.gate = 1; v2.freq = B5 + 1.20Hz; v2.gate = 1;
+}
+beat(55.325) { v5.gate = 0; }
+beat(55.4) { v6.gate = 0; v8.gate = 0; }
+beat(55.5) { v5.freq = D5; v5.gate = 1; }
+beat(55.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(55.6) {
+    v11.gate = 0; v9.gate = 0;
+    v10.gate = 0; v13.gate = 0; v14.gate = 0; v15.gate = 0;
+}
+beat(55.825) { v5.gate = 0; }
+beat(55.94) { v1.gate = 0; v2.gate = 0; }
+beat(56) {
+    v11.freq = C2; v11.gate = 1; v9.freq = G2; v9.gate = 1;
+    v7.freq = E3; v7.gate = 1; v4.freq = C4; v4.gate = 1; v3.freq = G4; v3.gate = 1;
+    v5.freq = C3; v5.gate = 1;
+    v6.freq = G4; v6.gate = 1; v8.freq = G2; v8.gate = 1;
+    v10.freq = C2; v10.gate = 1;
+    v13.freq = G4; v13.gate = 1; v14.freq = C4; v14.gate = 1; v15.freq = G2; v15.gate = 1;
+    v12.freq = G1; v12.gate = 1;
+    v1.freq = A5; v1.gate = 1; v2.freq = A5 + 1.20Hz; v2.gate = 1;
+}
+beat(56.22) { v12.gate = 0; }
+beat(56.325) { v5.gate = 0; }
+beat(56.5) { v5.freq = E3; v5.gate = 1; }
+beat(56.825) { v5.gate = 0; }
+beat(56.94) { v1.gate = 0; v2.gate = 0; }
+beat(57) {
+    v5.freq = G3; v5.gate = 1;
+    v1.freq = G5; v1.gate = 1; v2.freq = G5 + 1.20Hz; v2.gate = 1;
+}
+beat(57.325) { v5.gate = 0; }
+beat(57.5) { v5.freq = C4; v5.gate = 1; }
+beat(57.825) { v5.gate = 0; }
+beat(57.94) { v1.gate = 0; v2.gate = 0; }
+beat(58) {
+    v5.freq = E4; v5.gate = 1;
+    v12.freq = D2; v12.gate = 1;
+    v1.freq = E5; v1.gate = 1; v2.freq = E5 + 1.20Hz; v2.gate = 1;
+}
+beat(58.22) { v12.gate = 0; }
+beat(58.325) { v5.gate = 0; }
+beat(58.5) { v5.freq = G4; v5.gate = 1; }
+beat(58.825) { v5.gate = 0; }
+beat(59) { v5.freq = C5; v5.gate = 1; }
+beat(59.325) { v5.gate = 0; }
+beat(59.4) { v6.gate = 0; v8.gate = 0; }
+beat(59.5) { v5.freq = G4; v5.gate = 1; }
+beat(59.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(59.6) {
+    v11.gate = 0; v9.gate = 0;
+    v10.gate = 0; v13.gate = 0; v14.gate = 0; v15.gate = 0;
+}
+beat(59.825) { v5.gate = 0; }
+beat(59.88) { v1.gate = 0; v2.gate = 0; }
+beat(60) {
+    v11.freq = D2; v11.gate = 1; v9.freq = A2; v9.gate = 1;
+    v7.freq = F#3; v7.gate = 1; v4.freq = D4; v4.gate = 1; v3.freq = A4; v3.gate = 1;
+    v5.freq = D3; v5.gate = 1;
+    v6.freq = A4; v6.gate = 1; v8.freq = A2; v8.gate = 1;
+    v10.freq = D2; v10.gate = 1;
+    v13.freq = A4; v13.gate = 1; v14.freq = D4; v14.gate = 1; v15.freq = A2; v15.gate = 1;
+    v12.freq = G1; v12.gate = 1;
+    v1.freq = D5; v1.gate = 1; v2.freq = D5 + 1.20Hz; v2.gate = 1;
+}
+beat(60.22) { v12.gate = 0; }
+beat(60.325) { v5.gate = 0; }
+beat(60.5) { v5.freq = F#3; v5.gate = 1; }
+beat(60.705) { v1.gate = 0; v2.gate = 0; }
+beat(60.75) { v1.freq = G5; v1.gate = 1; v2.freq = G5 + 1.20Hz; v2.gate = 1; }
+beat(60.825) { v5.gate = 0; }
+beat(61) { v5.freq = A3; v5.gate = 1; }
+beat(61.325) { v5.gate = 0; }
+beat(61.455) { v1.gate = 0; v2.gate = 0; }
+beat(61.5) {
+    v5.freq = D4; v5.gate = 1;
+    v1.freq = A5; v1.gate = 1; v2.freq = A5 + 1.20Hz; v2.gate = 1;
+}
+beat(61.825) { v5.gate = 0; }
+beat(62) { v5.freq = F#4; v5.gate = 1; v12.freq = D2; v12.gate = 1; }
+beat(62.22) { v12.gate = 0; }
+beat(62.325) { v5.gate = 0; }
+beat(62.44) { v1.gate = 0; v2.gate = 0; }
+beat(62.5) {
+    v5.freq = A4; v5.gate = 1;
+    v1.freq = B5; v1.gate = 1; v2.freq = B5 + 1.20Hz; v2.gate = 1;
+}
+beat(62.825) { v5.gate = 0; }
+beat(63) { v5.freq = D5; v5.gate = 1; }
+beat(63.325) { v5.gate = 0; }
+beat(63.4) { v6.gate = 0; v8.gate = 0; }
+beat(63.5) { v5.freq = A4; v5.gate = 1; }
+beat(63.52) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(63.6) {
+    v11.gate = 0; v9.gate = 0;
+    v10.gate = 0; v13.gate = 0; v14.gate = 0; v15.gate = 0;
+}
+beat(63.825) { v5.gate = 0; }
+beat(64) {
+    v11.freq = G1; v11.gate = 1; v9.freq = G2; v9.gate = 1;
+    v7.freq = D3; v7.gate = 1; v4.freq = B3; v4.gate = 1; v3.freq = G4; v3.gate = 1;
+    v5.freq = G3; v5.gate = 1;
+    v6.freq = G4; v6.gate = 1; v8.freq = G2; v8.gate = 1;
+    v10.freq = G1; v10.gate = 1;
+    v13.freq = G4; v13.gate = 1; v14.freq = B3; v14.gate = 1; v15.freq = G2; v15.gate = 1;
+    v12.freq = G1; v12.gate = 1;
+}
+beat(64.22) { v12.gate = 0; }
+beat(64.4875) { v5.gate = 0; }
+beat(64.75) { v5.freq = B3; v5.gate = 1; }
+beat(64.85) { v1.gate = 0; v2.gate = 0; }
+beat(65) { v1.freq = A5; v1.gate = 1; v2.freq = A5 + 1.20Hz; v2.gate = 1; }
+beat(65.2375) { v5.gate = 0; }
+beat(65.5) { v5.freq = D4; v5.gate = 1; }
+beat(65.94) { v1.gate = 0; v2.gate = 0; }
+beat(65.9875) { v5.gate = 0; }
+beat(66) {
+    v12.freq = D2; v12.gate = 1;
+    v1.freq = G5; v1.gate = 1; v2.freq = G5 + 1.20Hz; v2.gate = 1;
+}
+beat(66.22) { v12.gate = 0; }
+beat(66.25) { v5.freq = G4; v5.gate = 1; }
+beat(66.7375) { v5.gate = 0; }
+beat(67) { v5.freq = B4; v5.gate = 1; }
+beat(67.4875) { v5.gate = 0; }
+beat(67.75) { v5.freq = D5; v5.gate = 1; }
+beat(68.2375) { v5.gate = 0; }
+beat(68.5) { v5.freq = G5; v5.gate = 1; }
+beat(68.9875) { v5.gate = 0; }
+beat(69.1) { v6.gate = 0; v8.gate = 0; }
+beat(69.25) { v5.freq = D5; v5.gate = 1; }
+beat(69.28) { v7.gate = 0; v4.gate = 0; v3.gate = 0; }
+beat(69.29) { v1.gate = 0; v2.gate = 0; }
+beat(69.4) {
+    v11.gate = 0; v9.gate = 0;
+    v10.gate = 0; v13.gate = 0; v14.gate = 0; v15.gate = 0;
+}
+beat(69.7375) { v5.gate = 0; }

@@ -118,6 +118,7 @@ static void test_examples_and_cycle_script(void) {
     const char *files[] = {
         "examples/arp_beat.rslab",
         "examples/dual_sid_6ch.rslab",
+        "examples/nessun_dorma_15v.rslab",
         "examples/pachelbel_canon_12v.rslab",
         "examples/stereo_groove.rslab",
         "examples/synthwave_patterns.rslab",
