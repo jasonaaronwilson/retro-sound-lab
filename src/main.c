@@ -9,11 +9,11 @@
 #include <strings.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 54
+#define RETRO_SOUND_LAB_VERSION 55
 
 typedef struct {
     SoundRack *rack;
-    SoundScript *script;
+    RslabScript *script;
     SDL_mutex *lock;
 } AudioCtx;
 
@@ -39,7 +39,7 @@ int main(int argc, char *argv[]) {
     SoundRack rack;
     rack_init(&rack, 44100.0);
 
-    SoundScript *script = (SoundScript *)calloc(1, sizeof(SoundScript));
+    RslabScript *script = (RslabScript *)calloc(1, sizeof(RslabScript));
     if (!script) {
         fprintf(stderr, "Out of memory\n");
         SDL_Quit();

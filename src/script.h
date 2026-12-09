@@ -113,30 +113,30 @@ typedef struct {
     bool          sid_is_ntsc;
     char         *sid_header_report;
     char          sid_warning[256];
-} SoundScript;
+} RslabScript;
 
-void script_init(SoundScript *sc);
-bool script_clone(SoundScript *dst, const SoundScript *src);
-void script_free_clone(SoundScript *sc);
-void script_reset_playback(SoundScript *sc);
-double script_total_duration_sec(const SoundScript *sc);
-void script_seek(SoundScript *sc, SoundRack *rack, double target_sec);
+void script_init(RslabScript *sc);
+bool script_clone(RslabScript *dst, const RslabScript *src);
+void script_free_clone(RslabScript *sc);
+void script_reset_playback(RslabScript *sc);
+double script_total_duration_sec(const RslabScript *sc);
+void script_seek(RslabScript *sc, SoundRack *rack, double target_sec);
 
 /*
  * Parse a script from text (file contents or inline snippet).
  * Immediate statements and chip/rack configs are executed right away if rack != NULL.
  * Returns true on success; on error, writes message to err_buf.
  */
-bool script_parse_text(SoundScript *sc, SoundRack *rack, const char *text, char *err_buf, int err_len);
+bool script_parse_text(RslabScript *sc, SoundRack *rack, const char *text, char *err_buf, int err_len);
 
 /* Load and parse a .rslab file */
-bool script_load_file(SoundScript *sc, SoundRack *rack, const char *path, char *err_buf, int err_len);
+bool script_load_file(RslabScript *sc, SoundRack *rack, const char *path, char *err_buf, int err_len);
 
-/* Save current SoundScript document as a .rslab file */
-bool script_save_rslab(const SoundScript *sc, const SoundRack *rack, const char *path, char *err_buf, int err_len);
+/* Save current RSLAB Script document as a .rslab file */
+bool script_save_rslab(const RslabScript *sc, const SoundRack *rack, const char *path, char *err_buf, int err_len);
 
 /* Advance script clock by dt seconds and apply any triggered blocks */
-void script_tick(SoundScript *sc, SoundRack *rack, double dt);
+void script_tick(RslabScript *sc, SoundRack *rack, double dt);
 
 /* Apply a single bitfield assignment to SoundRack */
 void script_apply_assign(SoundRack *rack, const ScriptAssign *a);
@@ -145,8 +145,8 @@ void script_apply_assign(SoundRack *rack, const ScriptAssign *a);
 void script_print_fields(void);
 
 /* Built-in demo playback for any active chip (SID, YM2612, YM2608) */
-bool script_start_demo_for_rack(SoundScript *sc, SoundRack *rack);
-void script_stop_demo(SoundScript *sc, SoundRack *rack);
-bool script_is_demo_playing(const SoundScript *sc, const SoundRack *rack);
+bool script_start_demo_for_rack(RslabScript *sc, SoundRack *rack);
+void script_stop_demo(RslabScript *sc, SoundRack *rack);
+bool script_is_demo_playing(const RslabScript *sc, const SoundRack *rack);
 
 #endif /* SCRIPT_H */

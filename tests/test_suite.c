@@ -124,7 +124,7 @@ static void test_examples_and_cycle_script(void) {
         "examples/ym2612_fm.rslab"
     };
     SoundRack *rack = calloc(1, sizeof(SoundRack));
-    SoundScript *sc = calloc(1, sizeof(SoundScript));
+    RslabScript *sc = calloc(1, sizeof(RslabScript));
     assert(rack && sc);
     char err[160] = {0};
 
@@ -224,7 +224,7 @@ static void test_examples_and_cycle_script(void) {
 
 static void test_sid_roundtrip_and_disasm(void) {
     SoundRack *rack = calloc(1, sizeof(SoundRack));
-    SoundScript *sc = calloc(1, sizeof(SoundScript));
+    RslabScript *sc = calloc(1, sizeof(RslabScript));
     assert(rack && sc);
     rack_init(rack, 44100.0);
     script_init(sc);

@@ -75,12 +75,12 @@ bool sidfile_import_auto_to_rslab(
 );
 
 /*
- * Build a PSID v2 .sid binary in memory from a SoundScript (.rslab) (50 Hz PAL).
+ * Build a PSID v2 .sid binary in memory from a RSLAB Script (.rslab) (50 Hz PAL).
  * Stops if 6502 event RAM ($1080..$CFF8) fills up and populates warn_buf with
  * saved vs. lost loop percentage.
  */
 bool sidfile_build_from_script(
-    const SoundScript *sc,
+    const RslabScript *sc,
     const char *title,
     const char *author,
     uint8_t **out_bytes,
@@ -94,15 +94,15 @@ bool sidfile_build_from_script(
 
 /*
  * Generate and attach an in-memory PSID v2 .sid binary to an already-loaded
- * SoundScript so the 6502 disassembly/memory map/header views stay populated.
+ * RSLAB Script so the 6502 disassembly/memory map/header views stay populated.
  */
-bool sidfile_attach_generated_sid(SoundScript *sc, char *warn_buf, int warn_len);
+bool sidfile_attach_generated_sid(RslabScript *sc, char *warn_buf, int warn_len);
 
 /*
- * Export a SoundScript (.rslab) as a standard PSID v2 .sid file (50 Hz PAL).
+ * Export a RSLAB Script (.rslab) as a standard PSID v2 .sid file (50 Hz PAL).
  */
 bool sidfile_export_from_script(
-    const SoundScript *sc,
+    const RslabScript *sc,
     const char *out_path,
     const char *title,
     const char *author,
@@ -111,10 +111,10 @@ bool sidfile_export_from_script(
 );
 
 /*
- * Export a SoundScript + SoundRack offline as a 44100 Hz 16-bit Stereo PCM .wav file.
+ * Export a RSLAB Script + SoundRack offline as a 44100 Hz 16-bit Stereo PCM .wav file.
  */
 bool sidfile_export_wav(
-    const SoundScript *sc,
+    const RslabScript *sc,
     const SoundRack *rack_template,
     const char *out_path,
     char *err_buf,

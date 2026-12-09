@@ -75,7 +75,7 @@ typedef struct {
     /* Modal Register Inspector (SID+ map) popup */
     bool          reg_dialog_open;
 
-    /* Modal 6502 disassembly / SoundScript viewer dialog & docked Analysis panes */
+    /* Modal 6502 disassembly / RSLAB Script viewer dialog & docked Analysis panes */
     bool          dis_dialog_open;
     bool          dis_is_script;
     char          dis_title[64];
@@ -88,7 +88,7 @@ typedef struct {
     int           analysis_window;
     bool          analysis_show_script;
 
-    /* RSlab time-point register inspector (Analysis -> SoundScript) */
+    /* RSlab time-point register inspector (Analysis -> RslabScript) */
     double        inspect_time_sec;
     int           inspect_chip;
     bool          inspect_valid;

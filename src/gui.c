@@ -383,7 +383,7 @@ static const char *find_terminal_emulator(const char **out_flag1, const char **o
     return NULL;
 }
 
-static void gui_edit_soundscript(GuiState *gui, CliContext *cli) {
+static void gui_edit_rslab_script(GuiState *gui, CliContext *cli) {
     if (gui->edit_pid > 0) {
         snprintf(gui->status_msg, sizeof(gui->status_msg), "Editor already open (PID %d)...", gui->edit_pid);
         return;
@@ -393,7 +393,7 @@ static void gui_edit_soundscript(GuiState *gui, CliContext *cli) {
     SDL_LockMutex(cli->lock);
     if (!cli->script->script_text || !cli->script->script_text[0]) {
         SDL_UnlockMutex(cli->lock);
-        snprintf(gui->status_msg, sizeof(gui->status_msg), "No SoundScript loaded to edit.");
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "No RSLAB Script loaded to edit.");
         return;
     }
     if (cli->script->filename[0] && has_ext_ci(cli->script->filename, ".rslab")) {
@@ -631,7 +631,7 @@ static bool gui_parse_line_time_sec(const char *ln, double bpm, double clk, doub
 
 static void gui_eval_rslab_at_time(GuiState *gui, CliContext *cli, double target_sec) {
     SoundRack *sim = (SoundRack *)calloc(1, sizeof(SoundRack));
-    SoundScript *sim_sc = (SoundScript *)malloc(sizeof(SoundScript));
+    RslabScript *sim_sc = (RslabScript *)malloc(sizeof(RslabScript));
     if (!sim || !sim_sc) {
         free(sim); free(sim_sc);
         return;
@@ -915,7 +915,7 @@ static void gui_bake_sequencer(GuiState *gui, CliContext *cli) {
 
     gui->seq_playing = false;
     snprintf(gui->status_msg, sizeof(gui->status_msg),
-             ok ? "Baked 16-step pattern to SoundScript!" : "Bake error: %s", err);
+             ok ? "Baked 16-step pattern to RSLAB Script!" : "Bake error: %s", err);
 }
 
 static void gui_draw_sid_reg_map(SDL_Renderer *r, int x, int y, const uint8_t regs[SID_NUM_REGS]) {
@@ -1593,7 +1593,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 gui_reimport_analysis(gui, cli);
                 return true;
             }
-            if (pt_in(mx, my, 28, 156, 178, 22)) {
+            if (pt_in(mx, my, 28, 156, 194, 22)) {
                 gui->analysis_show_script = true;
                 SDL_LockMutex(cli->lock);
                 double t = cli->script->elapsed_sec;
@@ -1601,7 +1601,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 gui_eval_rslab_at_time(gui, cli, t);
                 return true;
             }
-            if (pt_in(mx, my, 214, 156, 150, 22)) {
+            if (pt_in(mx, my, 230, 156, 150, 22)) {
                 gui->analysis_show_script = false;
                 return true;
             }
@@ -1631,12 +1631,12 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                     gui->reg_dialog_open = true;
                     return true;
                 }
-                /* Small Edit button in SoundScript header bar */
+                /* Small Edit button in RSLAB Script header bar */
                 if (pt_in(mx, my, 956, 232, 60, 18)) {
-                    gui_edit_soundscript(gui, cli);
+                    gui_edit_rslab_script(gui, cli);
                     return true;
                 }
-                /* Click on a SoundScript line to move main scrubber & inspect registers */
+                /* Click on a RSLAB Script line to move main scrubber & inspect registers */
                 if (pt_in(mx, my, 22, 254, 996, 376)) {
                     int row = (my - 258) / 14;
                     int idx = gui->scr_scroll + row;
@@ -2045,17 +2045,17 @@ void gui_render(GuiState *gui, CliContext *cli) {
         fill_rect(r, 238, 124, 90, 22, (Color){24, 95, 55, 255}); draw_rect(r, 238, 124, 90, 22, C_GREEN);
         draw_text(r, 246, 131, "RE-IMPORT", C_TEXT, 1);
 
-        /* View switcher: SoundScript (.rslab) vs. 6502 Assembly */
+        /* View switcher: RSLAB Script (.rslab) vs. 6502 Assembly */
         bool show_scr = gui->analysis_show_script;
-        fill_rect(r, 28, 156, 178, 22, show_scr ? (Color){36, 62, 102, 255} : C_BG);
-        draw_rect(r, 28, 156, 178, 22, show_scr ? C_CYAN : C_BORDER);
-        draw_text(r, 42, 163, "SOUNDSCRIPT (.rslab)", show_scr ? C_CYAN : C_DIM, 1);
-        if (show_scr) fill_rect(r, 42, 173, 19 * 8, 2, C_CYAN);
+        fill_rect(r, 28, 156, 194, 22, show_scr ? (Color){36, 62, 102, 255} : C_BG);
+        draw_rect(r, 28, 156, 194, 22, show_scr ? C_CYAN : C_BORDER);
+        draw_text(r, 41, 163, "RSLAB SCRIPT (.rslab)", show_scr ? C_CYAN : C_DIM, 1);
+        if (show_scr) fill_rect(r, 41, 173, 21 * 8, 2, C_CYAN);
 
-        fill_rect(r, 214, 156, 150, 22, !show_scr ? (Color){36, 62, 102, 255} : C_BG);
-        draw_rect(r, 214, 156, 150, 22, !show_scr ? C_AMBER : C_BORDER);
-        draw_text(r, 230, 163, "6502 ASSEMBLY", !show_scr ? C_AMBER : C_DIM, 1);
-        if (!show_scr) fill_rect(r, 230, 173, 13 * 8, 2, C_AMBER);
+        fill_rect(r, 230, 156, 150, 22, !show_scr ? (Color){36, 62, 102, 255} : C_BG);
+        draw_rect(r, 230, 156, 150, 22, !show_scr ? C_AMBER : C_BORDER);
+        draw_text(r, 246, 163, "6502 ASSEMBLY", !show_scr ? C_AMBER : C_DIM, 1);
+        if (!show_scr) fill_rect(r, 246, 173, 13 * 8, 2, C_AMBER);
 
         /* Bytecode footer summary if present */
         if (gui->scr_listing.count > 0) {
@@ -2240,7 +2240,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
         draw_rect(r, 16, 228, 1008, ph, ac);
         char hdr[96];
         snprintf(hdr, sizeof(hdr), "%s  [%d/%d]  (Scroll: Mouse Wheel)",
-                 show_scr ? "SOUNDSCRIPT (.rslab)" : "6502 DISASSEMBLY (2-PASS PROFILED)",
+                 show_scr ? "RSLAB SCRIPT (.rslab)" : "6502 DISASSEMBLY (2-PASS PROFILED)",
                  lst->count > 0 ? cur_scr + 1 : 0, lst->count);
         draw_text(r, 24, 236, hdr, ac, 1);
         if (show_scr) {
@@ -2932,7 +2932,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
         draw_rect(r, dx, dy, dw, dh, C_AMBER);
         fill_rect(r, dx, dy, dw, 36, C_PANEL);
         draw_rect(r, dx, dy, dw, 36, C_BORDER);
-        draw_text(r, dx + 14, dy + 14, "RELOAD EDITED SOUNDSCRIPT?", C_CYAN, 1);
+        draw_text(r, dx + 14, dy + 14, "RELOAD EDITED RSLAB SCRIPT?", C_CYAN, 1);
 
         fill_rect(r, dx + dw - 34, dy + 8, 24, 22, C_ACCENT);
         draw_rect(r, dx + dw - 34, dy + 8, 24, 22, C_BORDER);

@@ -1,8 +1,8 @@
-# Retro Sound Lab — `SoundScript` (`.rslab`) Reference
+# Retro Sound Lab — `RSLAB Script` (`.rslab`) Reference
 
 (This is an AI generated document.)
 
-`SoundScript` (`.rslab`) is the plain-text, chip-neutral synthesis and
+`RSLAB Script` (`.rslab`) is the plain-text, chip-neutral synthesis and
 timing language used by **Retro Sound Lab**. It expresses rack
 configuration, bitfield register writes, and exact musical or
 CPU-cycle timing in a C/Verilog-inspired syntax.
@@ -177,7 +177,7 @@ Bridging that gap will likely require a compact bytecode VM in 6502 assembly:
 
 ---
 
-## 9. Comparing `.rslab` (`SoundScript`) to Standard MIDI Formats
+## 9. Comparing `.rslab` (`RSLAB Script`) to Standard MIDI Formats
 
 Standard MIDI Files (`.mid` / `.smf`) come in three common
 layouts—**SMF Type 0** (all channels merged into one track), **SMF
@@ -189,7 +189,7 @@ resolution, per-note controllers).
 While both MIDI and `.rslab` describe timed musical events rather than
 recorded audio, they target very different layers of the stack:
 
-| Dimension | Standard MIDI (SMF Type 0 / 1 / 2) | `SoundScript` (`.rslab`) |
+| Dimension | Standard MIDI (SMF Type 0 / 1 / 2) | `RSLAB Script` (`.rslab`) |
 |---|---|---|
 | **Encoding** | Compact binary (`MThd`/`MTrk` chunks, variable-length delta ticks) | Plain-text, diffable C/Verilog-style syntax |
 | **Abstraction** | Performance-level (`Note On/Off`, velocity, `Program Change`, `CC`) | Hardware-register & synthesis-level (`vN.wave`, `vN.pw`, `filter.cutoff`, `vN.algo`) |

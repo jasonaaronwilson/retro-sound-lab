@@ -93,7 +93,7 @@ An 8-bit/16-bit retro sound synthesizer and analysis laboratory written in C (`c
 ## Interface Modes (`F5` / `F6` / `F7`)
 
 - **PLAYER (`F5`)**: Now Playing metadata with `.sid` subtune `< >` switching and a quick file browser, stereo/mono oscilloscope, 3 voice cards (waveforms, `GATE/SYNC/RING`, ADSR, live envelope meter, pan slider, `MUTE`), compact filter & voice-bank panel, 512-pt FFT spectrum analyzer (`50 Hz – 12 kHz`), and live `$D400–$D420` hex register map.
-- **ANALYSIS (`F6`)**: Docked split-pane viewer with profiled 2-pass 6502 disassembly (runtime execution, jump-target, and data R/W tracking with `.DATA` separation and `.ORG` pruning) alongside the unrolled `cycle(N)` `SoundScript`, 6502 memory activity heatmap, `CYCLE`/`FRAME` & grouping-window (`0` / `256` / `1024`) re-import controls, and bytecode stats (`mov8`, `mov16`, `nop16`).
+- **ANALYSIS (`F6`)**: Docked split-pane viewer with profiled 2-pass 6502 disassembly (runtime execution, jump-target, and data R/W tracking with `.DATA` separation and `.ORG` pruning) alongside the unrolled `cycle(N)` `RSLAB Script`, 6502 memory activity heatmap, `CYCLE`/`FRAME` & grouping-window (`0` / `256` / `1024`) re-import controls, and bytecode stats (`mov8`, `mov16`, `nop16`).
 - **CREATE (`F7`)**: Interactive filter & patch lab (`LP`/`BP`/`HP`, `V1..V3` routing, draggable Cutoff & Resonance bars), editable voice cards, and a 16-step pattern sequencer with `BAKE TO .RSLAB`.
 - **RACK**: Modal window showing chip slot configuration, `STEREO: ON/OFF`, `RESET RACK`, per-chip memory-mapped register layout, and `.rslab` rack header preview.
 - **SAVE...**: Unified extension-based save/export (`.rslab` script, `.sid` PSID v2, `.wav` 44.1 kHz stereo audio, `.asm` 6502 disassembly) with overwrite confirmation.
@@ -108,7 +108,7 @@ Requires `clang` and `SDL2` (`pkg-config --cflags --libs sdl2`).
 
 ## In-GUI `CMD>` Console & `POKE` Examples
 
-Click the `CMD CONSOLE` box at the bottom of the window (or press `Enter`, `:`, `/`, or `Tab`) to type commands or inline `SoundScript` statements. Addresses accept C64 hex (`$D404`), C hex (`0xD404`), C64 decimal (`54276`), or register offsets (`0`–`32`):
+Click the `CMD CONSOLE` box at the bottom of the window (or press `Enter`, `:`, `/`, or `Tab`) to type commands or inline `RSLAB Script` statements. Addresses accept C64 hex (`$D404`), C hex (`0xD404`), C64 decimal (`54276`), or register offsets (`0`–`32`):
 
 ```text
 poke $D418 $0F      # Max master volume (15)
