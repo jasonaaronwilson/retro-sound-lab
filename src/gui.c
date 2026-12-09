@@ -325,6 +325,7 @@ bool gui_init(GuiState *gui) {
     gui->voice_bank = 0;
     gui->analysis_sample_frames = sidfile_use_sample_frames();
     gui->analysis_window = 256;
+    gui->scr_selected_line = -1;
     gui->seq_bpm = 120;
     for (int s = 0; s < 16; s++) {
         gui->seq_note[0][s] = 0; /* C3 */
@@ -439,9 +440,77 @@ static void gui_sync_analysis_listings(GuiState *gui, CliContext *cli) {
         }
         gui->dis_scroll = 0;
         gui->scr_scroll = 0;
+        gui->scr_selected_line = -1;
+        gui->inspect_valid = false;
+        gui->inspect_time_sec = 0.0;
         gui->cached_doc_gen = gen;
     }
     SDL_UnlockMutex(cli->lock);
+}
+
+static bool gui_parse_line_time_sec(const char *ln, double bpm, double clk, double *out_sec) {
+    if (!ln) return false;
+    while (*ln == ' ' || *ln == '\t') ln++;
+    if (strncasecmp(ln, "cycle(", 6) == 0) {
+        double c = strtod(ln + 6, NULL);
+        *out_sec = c / (clk > 0.0 ? clk : 985248.0);
+        return true;
+    }
+    if (strncasecmp(ln, "beat(", 5) == 0) {
+        double b = strtod(ln + 5, NULL);
+        *out_sec = b * (60.0 / (bpm > 0.0 ? bpm : 120.0));
+        return true;
+    }
+    if (strncasecmp(ln, "milli(", 6) == 0) {
+        double m = strtod(ln + 6, NULL);
+        *out_sec = m / 1000.0;
+        return true;
+    }
+    return false;
+}
+
+static void gui_eval_rslab_at_time(GuiState *gui, CliContext *cli, double target_sec) {
+    SoundRack *sim = (SoundRack *)calloc(1, sizeof(SoundRack));
+    SoundScript *sim_sc = (SoundScript *)malloc(sizeof(SoundScript));
+    if (!sim || !sim_sc) {
+        free(sim); free(sim_sc);
+        return;
+    }
+
+    SDL_LockMutex(cli->lock);
+    *sim = *cli->rack;
+    bool ok = script_clone(sim_sc, cli->script);
+    SDL_UnlockMutex(cli->lock);
+
+    if (!ok) {
+        free(sim); free(sim_sc);
+        return;
+    }
+
+    rack_reset(sim);
+    if (sim->num_chips > 0) {
+        if (gui->inspect_chip < 0) gui->inspect_chip = 0;
+        if (gui->inspect_chip >= sim->num_chips) gui->inspect_chip = sim->num_chips - 1;
+    }
+    sim_sc->loaded = true;
+    sim_sc->running = true; /* preserve gate bits during seek */
+    script_seek(sim_sc, sim, target_sec);
+
+    gui->inspect_time_sec = sim_sc->elapsed_sec;
+    gui->inspect_valid = true;
+    if (sim->num_chips > 0) {
+        const ChipSlot *cs = &sim->chips[gui->inspect_chip];
+        gui->inspect_chip_type = cs->type;
+        if (cs->type == CHIP_SID) {
+            for (int i = 0; i < SID_NUM_REGS; i++) {
+                gui->inspect_regs[i] = sid_peek(&cs->sid, (uint16_t)(SID_BASE_ADDR + i));
+            }
+        }
+    }
+
+    script_free_clone(sim_sc);
+    free(sim_sc);
+    free(sim);
 }
 
 static void gui_reimport_analysis(GuiState *gui, CliContext *cli) {
@@ -942,6 +1011,15 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             scrub_to_x(cli, ev->motion.x);
             return true;
         }
+        if (gui->inspect_dragging && gui->mode == GUI_MODE_ANALYSIS && gui->analysis_show_script) {
+            double frac = (double)(ev->motion.x - 528) / 488.0;
+            if (frac < 0.0) frac = 0.0; if (frac > 1.0) frac = 1.0;
+            SDL_LockMutex(cli->lock);
+            double tot = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
+            SDL_UnlockMutex(cli->lock);
+            gui_eval_rslab_at_time(gui, cli, frac * tot);
+            return true;
+        }
         if (gui->filter_drag_fc && gui->mode == GUI_MODE_CREATE) {
             int fc = ((ev->motion.x - 28) * 2047) / 279;
             if (fc < 0) fc = 0; if (fc > 2047) fc = 2047;
@@ -1155,7 +1233,52 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             }
             if (pt_in(mx, my, 186, 156, 178, 22)) {
                 gui->analysis_show_script = true;
+                if (!gui->inspect_valid) gui_eval_rslab_at_time(gui, cli, gui->inspect_time_sec);
                 return true;
+            }
+            if (gui->analysis_show_script) {
+                /* Chip < > selector */
+                if (pt_in(mx, my, 896, 80, 22, 16)) {
+                    if (gui->inspect_chip > 0) gui->inspect_chip--;
+                    gui_eval_rslab_at_time(gui, cli, gui->inspect_time_sec);
+                    return true;
+                }
+                if (pt_in(mx, my, 998, 80, 22, 16)) {
+                    SDL_LockMutex(cli->lock);
+                    int nc = cli->rack->num_chips;
+                    SDL_UnlockMutex(cli->lock);
+                    if (gui->inspect_chip + 1 < nc) gui->inspect_chip++;
+                    gui_eval_rslab_at_time(gui, cli, gui->inspect_time_sec);
+                    return true;
+                }
+                /* Time-point selector bar */
+                if (pt_in(mx, my, 528, 96, 488, 20)) {
+                    gui->inspect_dragging = true;
+                    double frac = (double)(mx - 528) / 488.0;
+                    if (frac < 0.0) frac = 0.0; if (frac > 1.0) frac = 1.0;
+                    SDL_LockMutex(cli->lock);
+                    double tot = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
+                    SDL_UnlockMutex(cli->lock);
+                    gui_eval_rslab_at_time(gui, cli, frac * tot);
+                    return true;
+                }
+                /* Click on a SoundScript line to jump inspector to that timestamp */
+                if (pt_in(mx, my, 22, 254, 996, 376)) {
+                    int row = (my - 258) / 14;
+                    int idx = gui->scr_scroll + row;
+                    if (row >= 0 && idx >= 0 && idx < gui->scr_listing.count) {
+                        gui->scr_selected_line = idx;
+                        SDL_LockMutex(cli->lock);
+                        double bpm = cli->script->bpm;
+                        double clk = cli->script->clock_hz;
+                        SDL_UnlockMutex(cli->lock);
+                        double t = 0.0;
+                        if (gui_parse_line_time_sec(gui->scr_listing.lines[idx], bpm, clk, &t)) {
+                            gui_eval_rslab_at_time(gui, cli, t);
+                        }
+                    }
+                    return true;
+                }
             }
             return true;
         } else if (gui->mode == GUI_MODE_CREATE) {
@@ -1336,6 +1459,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
 
     if (ev->type == SDL_MOUSEBUTTONUP && ev->button.button == SDL_BUTTON_LEFT) {
         gui->scrubbing = false;
+        gui->inspect_dragging = false;
         gui->filter_drag_fc = false;
         gui->filter_drag_res = false;
     }
@@ -1610,10 +1734,58 @@ void gui_render(GuiState *gui, CliContext *cli) {
         fill_rect(r, 326, 150, (res * 160) / 15, 14, C_MAGENTA);
     }
 
-    /* 3. Top-Right Panel: Oscilloscope (PLAYER / CREATE) or 6502 Memory Heatmap (ANALYSIS) */
+    /* 3. Top-Right Panel: Oscilloscope, 6502 Memory Map, or RSLAB Register Inspector */
     fill_rect(r, 520, 76, 504, 142, C_PANEL);
     draw_rect(r, 520, 76, 504, 142, C_BORDER);
-    if (gui->mode == GUI_MODE_ANALYSIS && has_sid) {
+    if (gui->mode == GUI_MODE_ANALYSIS && gui->analysis_show_script) {
+        if (!gui->inspect_valid) gui_eval_rslab_at_time(gui, cli, gui->inspect_time_sec);
+        draw_text(r, 528, 82, "RSLAB TIME-POINT REGISTER INSPECTOR", C_CYAN, 1);
+
+        char clbl[24];
+        snprintf(clbl, sizeof(clbl), "CHIP %d/%d", gui->inspect_chip + 1, snap.num_chips);
+        fill_rect(r, 896, 80, 22, 16, C_ACCENT); draw_rect(r, 896, 80, 22, 16, C_BORDER);
+        draw_text(r, 903, 84, "<", C_TEXT, 1);
+        draw_text(r, 924, 84, clbl, C_AMBER, 1);
+        fill_rect(r, 998, 80, 22, 16, C_ACCENT); draw_rect(r, 998, 80, 22, 16, C_BORDER);
+        draw_text(r, 1005, 84, ">", C_TEXT, 1);
+
+        /* Time-point selector bar */
+        fill_rect(r, 528, 100, 488, 14, C_BG);
+        draw_rect(r, 528, 100, 488, 14, C_BORDER);
+        double frac = (doc_total > 0.0) ? (gui->inspect_time_sec / doc_total) : 0.0;
+        if (frac < 0.0) frac = 0.0; if (frac > 1.0) frac = 1.0;
+        int fw = (int)(frac * 484.0);
+        if (fw > 0) fill_rect(r, 530, 102, fw, 10, C_CYAN);
+        fill_rect(r, 528 + (int)(frac * 482.0), 98, 6, 18, C_TEXT);
+
+        if (gui->inspect_valid && gui->inspect_chip_type == CHIP_SID) {
+            const uint8_t *rg = gui->inspect_regs;
+            for (int v = 0; v < 3; v++) {
+                int b = v * 7;
+                uint16_t freq = (uint16_t)(rg[b + 0] | ((uint16_t)rg[b + 1] << 8));
+                uint16_t pw   = (uint16_t)(rg[b + 2] | ((uint16_t)(rg[b + 3] & 0x0F) << 8));
+                char vline[80];
+                snprintf(vline, sizeof(vline), "V%d: F=$%04X  PW=$%03X  CR=$%02X  AD=$%02X  SR=$%02X",
+                         v + 1, freq, pw, rg[b + 4], rg[b + 5], rg[b + 6]);
+                draw_text(r, 528, 122 + v * 16, vline, (rg[b + 4] & 1) ? C_GREEN : C_TEXT, 1);
+            }
+            uint16_t fc = (uint16_t)(((uint16_t)rg[0x16] << 3) | (rg[0x15] & 0x07));
+            uint8_t res = (rg[0x17] >> 4) & 0x0F;
+            uint8_t rt  = rg[0x17] & 0x07;
+            uint8_t md  = (rg[0x18] >> 4) & 0x07;
+            uint8_t vol2 = rg[0x18] & 0x0F;
+            char fline[80];
+            snprintf(fline, sizeof(fline), "FLT: CUT=$%03X (%4u)  RES=%2u  MD=%X  RT=%X  VOL=%2u",
+                     fc, fc, res, md, rt, vol2);
+            draw_text(r, 528, 172, fline, C_AMBER, 1);
+        } else {
+            draw_text(r, 528, 134, "Non-SID chip or no script loaded.", C_DIM, 1);
+        }
+        char tline[80];
+        snprintf(tline, sizeof(tline), "t = %.3fs / %.3fs   [Click bar or script line]",
+                 gui->inspect_time_sec, doc_total);
+        draw_text(r, 528, 194, tline, C_DIM, 1);
+    } else if (gui->mode == GUI_MODE_ANALYSIS && has_sid) {
         draw_text(r, 528, 82, "6502 MEMORY MAP (AMBER=EXEC  MAGENTA=DATA  DIM=UNUSED)", C_DIM, 1);
         SDL_LockMutex(cli->lock);
         const uint8_t *sr = cli->script->sid_raw;
@@ -1706,6 +1878,9 @@ void gui_render(GuiState *gui, CliContext *cli) {
         for (int row = 0; row < vis_rows; row++) {
             int idx = cur_scr + row;
             if (idx >= lst->count) break;
+            if (show_scr && idx == gui->scr_selected_line) {
+                fill_rect(r, 24, 256 + row * row_h, 992, row_h, (Color){38, 56, 92, 255});
+            }
             const char *ln = lst->lines[idx];
             if (ln && ln[0]) gui_draw_code_line(r, 28, 258 + row * row_h, ln, show_scr);
         }

@@ -81,6 +81,15 @@ typedef struct {
     int           analysis_window;
     bool          analysis_show_script;
 
+    /* RSlab time-point register inspector (Analysis -> SoundScript) */
+    double        inspect_time_sec;
+    bool          inspect_dragging;
+    int           inspect_chip;
+    bool          inspect_valid;
+    ChipType      inspect_chip_type;
+    uint8_t       inspect_regs[33];
+    int           scr_selected_line;
+
     /* Player quick browser scroll */
     int           quick_scroll;
 
