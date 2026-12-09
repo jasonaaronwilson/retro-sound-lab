@@ -75,6 +75,22 @@ typedef struct {
     /* Modal Register Inspector (SID+ map) popup */
     bool          reg_dialog_open;
 
+    /* Modal Voice Editor & Presets popup */
+    bool          voice_dialog_open;
+    int           ve_voice;
+    int           ve_note_midi;
+    uint8_t       ve_wave;
+    uint16_t      ve_pw;
+    uint8_t       ve_attack;
+    uint8_t       ve_decay;
+    uint8_t       ve_sustain;
+    uint8_t       ve_release;
+    bool          ve_sync;
+    bool          ve_ring;
+    bool          ve_filter;
+    uint8_t       ve_pan;
+    bool          ve_playing;
+
     /* Modal 6502 disassembly / RSLAB Script viewer dialog & docked Analysis panes */
     bool          dis_dialog_open;
     bool          dis_is_script;

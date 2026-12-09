@@ -918,6 +918,275 @@ static void gui_bake_sequencer(GuiState *gui, CliContext *cli) {
              ok ? "Baked 16-step pattern to RSLAB Script!" : "Bake error: %s", err);
 }
 
+static void gui_ve_load_from_scrubber(GuiState *gui, CliContext *cli) {
+    SoundRack *sim = (SoundRack *)calloc(1, sizeof(SoundRack));
+    RslabScript *sim_sc = (RslabScript *)malloc(sizeof(RslabScript));
+    if (!sim || !sim_sc) {
+        free(sim); free(sim_sc);
+        return;
+    }
+
+    SDL_LockMutex(cli->lock);
+    *sim = *cli->rack;
+    bool has_sc = cli->script->loaded && script_clone(sim_sc, cli->script);
+    double target_sec = cli->script->elapsed_sec;
+    SDL_UnlockMutex(cli->lock);
+
+    if (has_sc) {
+        sim_sc->loaded = true;
+        sim_sc->running = true;
+        script_seek(sim_sc, sim, target_sec);
+    }
+
+    int tv = rack_total_voices(sim);
+    if (tv < 1) tv = 1;
+    if (gui->ve_voice < 0) gui->ve_voice = 0;
+    if (gui->ve_voice >= tv) gui->ve_voice = tv - 1;
+
+    int c = 0, lv = 0;
+    if (rack_map_voice(sim, gui->ve_voice, &c, &lv) && sim->chips[c].type == CHIP_SID) {
+        const SidChip *sid = &sim->chips[c].sid;
+        int b = lv * 7;
+        uint8_t ctrl = sid->regs[b + 4];
+        uint8_t ad   = sid->regs[b + 5];
+        uint8_t sr   = sid->regs[b + 6];
+        gui->ve_wave    = ctrl & 0xF0;
+        gui->ve_pw      = (uint16_t)(sid->regs[b + 2] | ((uint16_t)(sid->regs[b + 3] & 0x0F) << 8));
+        gui->ve_attack  = (ad >> 4) & 0x0F;
+        gui->ve_decay   = ad & 0x0F;
+        gui->ve_sustain = (sr >> 4) & 0x0F;
+        gui->ve_release = sr & 0x0F;
+        gui->ve_sync    = (ctrl & SID_CTRL_SYNC) != 0;
+        gui->ve_ring    = (ctrl & SID_CTRL_RING) != 0;
+        gui->ve_filter  = (sid->regs[0x17] & (1 << lv)) != 0;
+        gui->ve_pan     = sid->regs[30 + lv];
+    } else {
+        gui->ve_wave    = SID_CTRL_SAW;
+        gui->ve_pw      = 2048;
+        gui->ve_attack  = 1;
+        gui->ve_decay   = 5;
+        gui->ve_sustain = 10;
+        gui->ve_release = 5;
+        gui->ve_sync    = false;
+        gui->ve_ring    = false;
+        gui->ve_filter  = false;
+        gui->ve_pan     = 128;
+    }
+
+    double hz = rack_get_voice_freq_hz(sim, gui->ve_voice);
+    if (hz >= 15.0) {
+        int m = (int)(69.0 + 12.0 * log2(hz / 440.0) + 0.5);
+        if (m < 24) m = 24;
+        if (m > 108) m = 108;
+        gui->ve_note_midi = m;
+    } else if (gui->ve_note_midi < 24 || gui->ve_note_midi > 108) {
+        gui->ve_note_midi = 60; /* C4 */
+    }
+
+    if (has_sc) script_free_clone(sim_sc);
+    free(sim_sc);
+    free(sim);
+}
+
+static void gui_ve_apply_to_rack(GuiState *gui, CliContext *cli, bool update_note_gate) {
+    SDL_LockMutex(cli->lock);
+    int c = 0, lv = 0;
+    if (rack_map_voice(cli->rack, gui->ve_voice, &c, &lv) && cli->rack->chips[c].type == CHIP_SID) {
+        SidChip *sid = &cli->rack->chips[c].sid;
+        int b = lv * 7;
+        sid_poke(sid, (uint16_t)(b + 2), (uint8_t)(gui->ve_pw & 0xFF));
+        sid_poke(sid, (uint16_t)(b + 3), (uint8_t)((gui->ve_pw >> 8) & 0x0F));
+        sid_poke(sid, (uint16_t)(b + 5), (uint8_t)((gui->ve_attack << 4) | (gui->ve_decay & 0x0F)));
+        sid_poke(sid, (uint16_t)(b + 6), (uint8_t)((gui->ve_sustain << 4) | (gui->ve_release & 0x0F)));
+        uint8_t ctrl = (uint8_t)(gui->ve_wave & 0xF0);
+        if (gui->ve_sync) ctrl |= SID_CTRL_SYNC;
+        if (gui->ve_ring) ctrl |= SID_CTRL_RING;
+        if (update_note_gate ? gui->ve_playing : ((sid->regs[b + 4] & SID_CTRL_GATE) != 0)) {
+            ctrl |= SID_CTRL_GATE;
+        }
+        sid_poke(sid, (uint16_t)(b + 4), ctrl);
+        uint8_t resv = sid->regs[0x17];
+        if (gui->ve_filter) resv |= (uint8_t)(1 << lv);
+        else                resv &= (uint8_t)~(1 << lv);
+        sid_poke(sid, 0x17, resv);
+        sid_set_pan(sid, lv, gui->ve_pan);
+    } else {
+        rack_set_voice_wave(cli->rack, gui->ve_voice, gui->ve_wave);
+        rack_set_voice_adsr(cli->rack, gui->ve_voice, gui->ve_attack, gui->ve_decay, gui->ve_sustain, gui->ve_release);
+        rack_set_voice_pan(cli->rack, gui->ve_voice, gui->ve_pan);
+        if (update_note_gate) rack_set_voice_gate(cli->rack, gui->ve_voice, gui->ve_playing);
+    }
+    if (update_note_gate) {
+        double hz = 440.0 * pow(2.0, (double)(gui->ve_note_midi - 69) / 12.0);
+        rack_set_voice_freq_hz(cli->rack, gui->ve_voice, hz);
+    }
+    SDL_UnlockMutex(cli->lock);
+}
+
+static void gui_ve_load_preset(GuiState *gui, int p) {
+    switch (p) {
+        case 0: /* LEAD */
+            gui->ve_wave = SID_CTRL_SAW; gui->ve_pw = 2048;
+            gui->ve_attack = 1; gui->ve_decay = 5; gui->ve_sustain = 11; gui->ve_release = 5;
+            gui->ve_sync = false; gui->ve_ring = false; gui->ve_filter = false;
+            break;
+        case 1: /* BASS */
+            gui->ve_wave = SID_CTRL_PULSE; gui->ve_pw = 1024;
+            gui->ve_attack = 0; gui->ve_decay = 6; gui->ve_sustain = 8; gui->ve_release = 4;
+            gui->ve_sync = false; gui->ve_ring = false; gui->ve_filter = true;
+            break;
+        case 2: /* PAD */
+            gui->ve_wave = SID_CTRL_SAW; gui->ve_pw = 2048;
+            gui->ve_attack = 7; gui->ve_decay = 4; gui->ve_sustain = 11; gui->ve_release = 8;
+            gui->ve_sync = false; gui->ve_ring = false; gui->ve_filter = true;
+            break;
+        case 3: /* PLUCK */
+            gui->ve_wave = SID_CTRL_PULSE; gui->ve_pw = 737;
+            gui->ve_attack = 0; gui->ve_decay = 6; gui->ve_sustain = 0; gui->ve_release = 3;
+            gui->ve_sync = false; gui->ve_ring = false; gui->ve_filter = false;
+            break;
+        case 4: /* ORGAN */
+            gui->ve_wave = SID_CTRL_TRI | SID_CTRL_PULSE; gui->ve_pw = 2048;
+            gui->ve_attack = 0; gui->ve_decay = 0; gui->ve_sustain = 15; gui->ve_release = 2;
+            gui->ve_sync = false; gui->ve_ring = false; gui->ve_filter = false;
+            break;
+        case 5: /* PERC */
+            gui->ve_wave = SID_CTRL_NOISE; gui->ve_pw = 2048;
+            gui->ve_attack = 0; gui->ve_decay = 5; gui->ve_sustain = 0; gui->ve_release = 3;
+            gui->ve_sync = false; gui->ve_ring = false; gui->ve_filter = false;
+            break;
+    }
+}
+
+static void gui_ve_write_to_init(GuiState *gui, CliContext *cli) {
+    char wbuf[64] = {0};
+    if ((gui->ve_wave & 0xF0) == 0) {
+        snprintf(wbuf, sizeof(wbuf), "WAVE_OFF");
+    } else {
+        const char *wn[4] = {"TRI", "SAW", "PULSE", "NOISE"};
+        const uint8_t wb[4] = {SID_CTRL_TRI, SID_CTRL_SAW, SID_CTRL_PULSE, SID_CTRL_NOISE};
+        for (int i = 0; i < 4; i++) {
+            if (gui->ve_wave & wb[i]) {
+                if (wbuf[0]) strncat(wbuf, " | ", sizeof(wbuf) - strlen(wbuf) - 1);
+                strncat(wbuf, wn[i], sizeof(wbuf) - strlen(wbuf) - 1);
+            }
+        }
+    }
+    double pw_pct = (double)gui->ve_pw * 100.0 / 4096.0;
+    int vn = gui->ve_voice + 1;
+    char blk[512];
+    snprintf(blk, sizeof(blk),
+             "cycle(0) {\n"
+             "    v%d.pan = %u;\n"
+             "    v%d.wave = %s;\n"
+             "    v%d.pw = %.1f%%;\n"
+             "    v%d.attack = %u;\n"
+             "    v%d.decay = %u;\n"
+             "    v%d.sustain = %u;\n"
+             "    v%d.release = %u;\n"
+             "    v%d.sync = %u;\n"
+             "    v%d.ring = %u;\n"
+             "    v%d.filter = %s;\n"
+             "}\n",
+             vn, gui->ve_pan, vn, wbuf, vn, pw_pct,
+             vn, gui->ve_attack, vn, gui->ve_decay, vn, gui->ve_sustain, vn, gui->ve_release,
+             vn, gui->ve_sync ? 1u : 0u, vn, gui->ve_ring ? 1u : 0u,
+             vn, gui->ve_filter ? "ON" : "OFF");
+
+    SDL_LockMutex(cli->lock);
+    const char *old = cli->script->script_text;
+    size_t blk_len = strlen(blk);
+    char *new_txt = NULL;
+    if (!old || !old[0]) {
+        new_txt = (char *)malloc(128 + blk_len);
+        if (new_txt) snprintf(new_txt, 128 + blk_len, "chip = SID;\nstereo = STEREO_ON;\n\n%s", blk);
+    } else {
+        /* Insert right after the last cycle(0) { ... } block, or before first timed block */
+        const char *ins = NULL;
+        const char *scan = old;
+        const char *c0 = NULL;
+        while ((c0 = strstr(scan, "cycle(0)")) != NULL) {
+            const char *brace = strchr(c0, '{');
+            const char *close = brace ? strchr(brace, '}') : NULL;
+            if (close) {
+                ins = close + 1;
+                if (*ins == '\r') ins++;
+                if (*ins == '\n') ins++;
+                scan = ins;
+            } else {
+                break;
+            }
+        }
+        if (!ins) {
+            const char *b0 = strstr(old, "beat(");
+            const char *c1 = strstr(old, "cycle(");
+            const char *m0 = strstr(old, "milli(");
+            ins = old + strlen(old);
+            if (b0 && b0 < ins) ins = b0;
+            if (c1 && c1 < ins) ins = c1;
+            if (m0 && m0 < ins) ins = m0;
+        }
+        size_t pre = (size_t)(ins - old);
+        size_t suf = strlen(ins);
+        new_txt = (char *)malloc(pre + blk_len + suf + 4);
+        if (new_txt) {
+            memcpy(new_txt, old, pre);
+            memcpy(new_txt + pre, blk, blk_len);
+            memcpy(new_txt + pre + blk_len, ins, suf);
+            new_txt[pre + blk_len + suf] = '\0';
+        }
+    }
+
+    bool ok = false;
+    char err[160] = {0};
+    if (new_txt) {
+        /* Re-parse while preserving sid_raw / sid_stats / metadata */
+        uint8_t *sraw = cli->script->sid_raw; cli->script->sid_raw = NULL;
+        size_t sraw_len = cli->script->sid_raw_len; cli->script->sid_raw_len = 0;
+        Cpu6502Stats *sstats = cli->script->sid_stats; cli->script->sid_stats = NULL;
+        char *shdr = cli->script->sid_header_report; cli->script->sid_header_report = NULL;
+        char fname[256], title[128], auth[64], rel[64], warn[256];
+        snprintf(fname, sizeof(fname), "%s", cli->script->filename);
+        snprintf(title, sizeof(title), "%s", cli->script->title);
+        snprintf(auth, sizeof(auth), "%s", cli->script->sid_author);
+        snprintf(rel, sizeof(rel), "%s", cli->script->sid_released);
+        snprintf(warn, sizeof(warn), "%s", cli->script->sid_warning);
+        int ssongs = cli->script->sid_songs, scsong = cli->script->sid_current_song;
+        bool sntsc = cli->script->sid_is_ntsc;
+
+        script_init(cli->script);
+        cli->script->sid_raw = sraw;
+        cli->script->sid_raw_len = sraw_len;
+        cli->script->sid_stats = sstats;
+        cli->script->sid_header_report = shdr;
+        snprintf(cli->script->filename, sizeof(cli->script->filename), "%s", fname);
+        snprintf(cli->script->title, sizeof(cli->script->title), "%s", title);
+        snprintf(cli->script->sid_author, sizeof(cli->script->sid_author), "%s", auth);
+        snprintf(cli->script->sid_released, sizeof(cli->script->sid_released), "%s", rel);
+        snprintf(cli->script->sid_warning, sizeof(cli->script->sid_warning), "%s", warn);
+        cli->script->sid_songs = ssongs;
+        cli->script->sid_current_song = scsong;
+        cli->script->sid_is_ntsc = sntsc;
+
+        ok = script_parse_text(cli->script, cli->rack, new_txt, err, sizeof(err));
+        if (ok) {
+            cli->script->script_text = new_txt;
+            cli->script->doc_gen++;
+            cli->script->loaded = true;
+            script_reset_playback(cli->script);
+        } else {
+            free(new_txt);
+        }
+    }
+    SDL_UnlockMutex(cli->lock);
+
+    if (ok) {
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "Wrote v%d init settings to cycle(0)!", vn);
+    } else {
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "Write init error: %s", err);
+    }
+}
+
 static void gui_draw_sid_reg_map(SDL_Renderer *r, int x, int y, const uint8_t regs[SID_NUM_REGS]) {
     static const char *reg_names[SID_NUM_REGS] = {
         "V1FL","V1FH","V1PL","V1PH","V1CR","V1AD","V1SR",
@@ -1048,6 +1317,167 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 pt_in(mx, my, dx + dw - 34, dy + 8, 24, 22) ||
                 pt_in(mx, my, dx + dw - 100, dy + dh - 36, 84, 24)) {
                 gui->reg_dialog_open = false;
+            }
+        }
+        return true;
+    }
+
+    /* Modal Voice Editor & Presets dialog */
+    if (gui->voice_dialog_open) {
+        const int dx = 110, dy = 60, dw = 820, dh = 580;
+        if (ev->type == SDL_KEYDOWN) {
+            SDL_Keycode sym = ev->key.keysym.sym;
+            if (sym == SDLK_ESCAPE) {
+                if (gui->ve_playing) {
+                    gui->ve_playing = false;
+                    gui_ve_apply_to_rack(gui, cli, true);
+                }
+                gui->voice_dialog_open = false;
+            } else if (sym == SDLK_SPACE) {
+                gui->ve_playing = !gui->ve_playing;
+                gui_ve_apply_to_rack(gui, cli, true);
+            }
+            return true;
+        }
+        if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
+            int mx = ev->button.x, my = ev->button.y;
+            if (!pt_in(mx, my, dx, dy, dw, dh) ||
+                pt_in(mx, my, dx + dw - 34, dy + 8, 24, 22) ||
+                pt_in(mx, my, dx + dw - 100, dy + dh - 42, 84, 28)) {
+                if (gui->ve_playing) {
+                    gui->ve_playing = false;
+                    gui_ve_apply_to_rack(gui, cli, true);
+                }
+                gui->voice_dialog_open = false;
+                return true;
+            }
+            /* Voice < / > and FROM SCRUBBER */
+            if (pt_in(mx, my, dx + 16, dy + 48, 28, 22)) {
+                if (gui->ve_playing) { gui->ve_playing = false; gui_ve_apply_to_rack(gui, cli, true); }
+                if (gui->ve_voice > 0) gui->ve_voice--;
+                gui_ve_load_from_scrubber(gui, cli);
+                return true;
+            }
+            if (pt_in(mx, my, dx + 250, dy + 48, 28, 22)) {
+                if (gui->ve_playing) { gui->ve_playing = false; gui_ve_apply_to_rack(gui, cli, true); }
+                SDL_LockMutex(cli->lock);
+                int tv = rack_total_voices(cli->rack);
+                SDL_UnlockMutex(cli->lock);
+                if (gui->ve_voice + 1 < tv) gui->ve_voice++;
+                gui_ve_load_from_scrubber(gui, cli);
+                return true;
+            }
+            if (pt_in(mx, my, dx + 292, dy + 48, 128, 22)) {
+                gui_ve_load_from_scrubber(gui, cli);
+                gui_ve_apply_to_rack(gui, cli, gui->ve_playing);
+                return true;
+            }
+            /* Presets */
+            for (int p = 0; p < 6; p++) {
+                if (pt_in(mx, my, dx + 16 + p * 130, dy + 88, 122, 24)) {
+                    gui_ve_load_preset(gui, p);
+                    gui_ve_apply_to_rack(gui, cli, gui->ve_playing);
+                    return true;
+                }
+            }
+            /* Note < / >, OCT- / OCT+, PLAY NOTE */
+            if (pt_in(mx, my, dx + 16, dy + 132, 28, 24)) {
+                if (gui->ve_note_midi > 24) gui->ve_note_midi--;
+                if (gui->ve_playing) gui_ve_apply_to_rack(gui, cli, true);
+                return true;
+            }
+            if (pt_in(mx, my, dx + 180, dy + 132, 28, 24)) {
+                if (gui->ve_note_midi < 108) gui->ve_note_midi++;
+                if (gui->ve_playing) gui_ve_apply_to_rack(gui, cli, true);
+                return true;
+            }
+            if (pt_in(mx, my, dx + 216, dy + 132, 48, 24)) {
+                gui->ve_note_midi -= 12;
+                if (gui->ve_note_midi < 24) gui->ve_note_midi = 24;
+                if (gui->ve_playing) gui_ve_apply_to_rack(gui, cli, true);
+                return true;
+            }
+            if (pt_in(mx, my, dx + 270, dy + 132, 48, 24)) {
+                gui->ve_note_midi += 12;
+                if (gui->ve_note_midi > 108) gui->ve_note_midi = 108;
+                if (gui->ve_playing) gui_ve_apply_to_rack(gui, cli, true);
+                return true;
+            }
+            if (pt_in(mx, my, dx + 334, dy + 132, 130, 24)) {
+                gui->ve_playing = !gui->ve_playing;
+                gui_ve_apply_to_rack(gui, cli, true);
+                return true;
+            }
+            /* Waveforms: TRI / SAW / PULSE / NOISE */
+            const uint8_t wb[4] = {SID_CTRL_TRI, SID_CTRL_SAW, SID_CTRL_PULSE, SID_CTRL_NOISE};
+            for (int w = 0; w < 4; w++) {
+                if (pt_in(mx, my, dx + 16 + w * 96, dy + 180, 88, 26)) {
+                    gui->ve_wave ^= wb[w];
+                    gui_ve_apply_to_rack(gui, cli, gui->ve_playing);
+                    return true;
+                }
+            }
+            /* Sync / Ring / Filter */
+            if (pt_in(mx, my, dx + 430, dy + 180, 88, 26)) {
+                gui->ve_sync = !gui->ve_sync;
+                gui_ve_apply_to_rack(gui, cli, gui->ve_playing);
+                return true;
+            }
+            if (pt_in(mx, my, dx + 526, dy + 180, 88, 26)) {
+                gui->ve_ring = !gui->ve_ring;
+                gui_ve_apply_to_rack(gui, cli, gui->ve_playing);
+                return true;
+            }
+            if (pt_in(mx, my, dx + 622, dy + 180, 96, 26)) {
+                gui->ve_filter = !gui->ve_filter;
+                gui_ve_apply_to_rack(gui, cli, gui->ve_playing);
+                return true;
+            }
+            /* PW bar */
+            if (pt_in(mx, my, dx + 16, dy + 236, 380, 22)) {
+                int rel = mx - (dx + 16);
+                int pw = (rel * 4095) / 379;
+                if (pw < 0) pw = 0; if (pw > 4095) pw = 4095;
+                gui->ve_pw = (uint16_t)pw;
+                gui_ve_apply_to_rack(gui, cli, gui->ve_playing);
+                return true;
+            }
+            /* PAN bar */
+            if (pt_in(mx, my, dx + 430, dy + 236, 370, 22)) {
+                int rel = mx - (dx + 430);
+                int pan = (rel * 255) / 369;
+                if (pan < 0) pan = 0; if (pan > 255) pan = 255;
+                gui->ve_pan = (uint8_t)pan;
+                gui_ve_apply_to_rack(gui, cli, gui->ve_playing);
+                return true;
+            }
+            /* ADSR bars and - / + steppers */
+            uint8_t *adsr[4] = {&gui->ve_attack, &gui->ve_decay, &gui->ve_sustain, &gui->ve_release};
+            for (int i = 0; i < 4; i++) {
+                int ay = dy + 292 + i * 44;
+                if (pt_in(mx, my, dx + 120, ay, 24, 22)) {
+                    if (*adsr[i] > 0) (*adsr[i])--;
+                    gui_ve_apply_to_rack(gui, cli, gui->ve_playing);
+                    return true;
+                }
+                if (pt_in(mx, my, dx + 150, ay, 480, 22)) {
+                    int rel = mx - (dx + 150);
+                    int v = (rel * 15) / 479;
+                    if (v < 0) v = 0; if (v > 15) v = 15;
+                    *adsr[i] = (uint8_t)v;
+                    gui_ve_apply_to_rack(gui, cli, gui->ve_playing);
+                    return true;
+                }
+                if (pt_in(mx, my, dx + 636, ay, 24, 22)) {
+                    if (*adsr[i] < 15) (*adsr[i])++;
+                    gui_ve_apply_to_rack(gui, cli, gui->ve_playing);
+                    return true;
+                }
+            }
+            /* WRITE TO INIT (cycle 0) */
+            if (pt_in(mx, my, dx + 16, dy + dh - 42, 230, 28)) {
+                gui_ve_write_to_init(gui, cli);
+                return true;
             }
         }
         return true;
@@ -1480,6 +1910,13 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (pt_in(mx, my, 524, 8, 92, 24)) { gui->mode = GUI_MODE_ANALYSIS; return true; }
         if (pt_in(mx, my, 622, 8, 78, 24)) { gui->mode = GUI_MODE_CREATE; return true; }
         if (pt_in(mx, my, 706, 8, 64, 24)) { gui->rack_dialog_open = true; return true; }
+        if (pt_in(mx, my, 778, 8, 74, 24)) {
+            gui->ve_voice = gui->active_voice;
+            gui->ve_playing = false;
+            gui_ve_load_from_scrubber(gui, cli);
+            gui->voice_dialog_open = true;
+            return true;
+        }
 
         /* Vol - / + */
         if (pt_in(mx, my, 960, 8, 24, 24)) {
@@ -1917,6 +2354,10 @@ void gui_render(GuiState *gui, CliContext *cli) {
     fill_rect(r, 706, 8, 64, 24, C_ACCENT);
     draw_rect(r, 706, 8, 64, 24, C_CYAN);
     draw_text(r, 722, 16, "RACK", C_CYAN, 1);
+
+    fill_rect(r, 778, 8, 74, 24, gui->voice_dialog_open ? (Color){36, 62, 102, 255} : C_ACCENT);
+    draw_rect(r, 778, 8, 74, 24, C_GREEN);
+    draw_text(r, 791, 16, "VOICES", C_GREEN, 1);
 
     /* Volume */
     char vbuf[24];
@@ -3046,6 +3487,131 @@ void gui_render(GuiState *gui, CliContext *cli) {
         fill_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_ACCENT);
         draw_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_BORDER);
         draw_text(r, dx + dw - 78, dy + dh - 28, "CLOSE", C_TEXT, 1);
+    }
+
+    /* 16. Modal Voice Editor & Presets Dialog */
+    if (gui->voice_dialog_open) {
+        const int dx = 110, dy = 60, dw = 820, dh = 580;
+        fill_rect(r, dx, dy, dw, dh, (Color){22, 24, 46, 255});
+        draw_rect(r, dx, dy, dw, dh, C_GREEN);
+        fill_rect(r, dx, dy, dw, 36, C_PANEL);
+        draw_rect(r, dx, dy, dw, 36, C_BORDER);
+        draw_text(r, dx + 14, dy + 14, "VOICE EDITOR & PRESETS", C_GREEN, 1);
+
+        fill_rect(r, dx + dw - 34, dy + 8, 24, 22, C_ACCENT);
+        draw_rect(r, dx + dw - 34, dy + 8, 24, 22, C_BORDER);
+        draw_text(r, dx + dw - 26, dy + 15, "X", C_TEXT, 1);
+
+        /* Voice selector & FROM SCRUBBER */
+        fill_rect(r, dx + 16, dy + 48, 28, 22, C_ACCENT); draw_rect(r, dx + 16, dy + 48, 28, 22, C_BORDER);
+        draw_text(r, dx + 26, dy + 55, "<", C_TEXT, 1);
+        int tv = rack_total_voices(&snap);
+        char vhdr[48];
+        snprintf(vhdr, sizeof(vhdr), "VOICE v%d / %d", gui->ve_voice + 1, tv);
+        draw_text(r, dx + 68, dy + 55, vhdr, C_CYAN, 1);
+        fill_rect(r, dx + 250, dy + 48, 28, 22, C_ACCENT); draw_rect(r, dx + 250, dy + 48, 28, 22, C_BORDER);
+        draw_text(r, dx + 260, dy + 55, ">", C_TEXT, 1);
+
+        fill_rect(r, dx + 292, dy + 48, 128, 22, C_ACCENT); draw_rect(r, dx + 292, dy + 48, 128, 22, C_CYAN);
+        draw_text(r, dx + 304, dy + 55, "FROM SCRUBBER", C_TEXT, 1);
+
+        char tinfo[48];
+        snprintf(tinfo, sizeof(tinfo), "Scrubber t = %.2fs", doc_elapsed);
+        draw_text(r, dx + 436, dy + 55, tinfo, C_DIM, 1);
+
+        /* Presets bar */
+        const char *pnames[6] = {"LEAD", "BASS", "PAD", "PLUCK", "ORGAN", "PERC"};
+        for (int p = 0; p < 6; p++) {
+            fill_rect(r, dx + 16 + p * 130, dy + 88, 122, 24, C_ACCENT);
+            draw_rect(r, dx + 16 + p * 130, dy + 88, 122, 24, C_BORDER);
+            draw_text(r, dx + 48 + p * 130, dy + 96, pnames[p], C_TEXT, 1);
+        }
+
+        /* Note & Play controls */
+        static const char *const nnames[12] = {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+        double nhz = 440.0 * pow(2.0, (double)(gui->ve_note_midi - 69) / 12.0);
+        char nlbl[40];
+        snprintf(nlbl, sizeof(nlbl), "%s%d (%.1fHz)", nnames[gui->ve_note_midi % 12], (gui->ve_note_midi / 12) - 1, nhz);
+
+        fill_rect(r, dx + 16, dy + 132, 28, 24, C_ACCENT); draw_rect(r, dx + 16, dy + 132, 28, 24, C_BORDER);
+        draw_text(r, dx + 26, dy + 140, "<", C_TEXT, 1);
+        draw_text(r, dx + 52, dy + 140, nlbl, C_AMBER, 1);
+        fill_rect(r, dx + 180, dy + 132, 28, 24, C_ACCENT); draw_rect(r, dx + 180, dy + 132, 28, 24, C_BORDER);
+        draw_text(r, dx + 190, dy + 140, ">", C_TEXT, 1);
+
+        fill_rect(r, dx + 216, dy + 132, 48, 24, C_ACCENT); draw_rect(r, dx + 216, dy + 132, 48, 24, C_BORDER);
+        draw_text(r, dx + 224, dy + 140, "OCT-", C_TEXT, 1);
+        fill_rect(r, dx + 270, dy + 132, 48, 24, C_ACCENT); draw_rect(r, dx + 270, dy + 132, 48, 24, C_BORDER);
+        draw_text(r, dx + 278, dy + 140, "OCT+", C_TEXT, 1);
+
+        fill_rect(r, dx + 334, dy + 132, 130, 24, gui->ve_playing ? (Color){140, 40, 60, 255} : (Color){24, 95, 55, 255});
+        draw_rect(r, dx + 334, dy + 132, 130, 24, gui->ve_playing ? C_MAGENTA : C_GREEN);
+        draw_text(r, dx + 360, dy + 140, gui->ve_playing ? "STOP NOTE" : "PLAY NOTE", C_TEXT, 1);
+
+        /* Waveforms & Modulation */
+        draw_text(r, dx + 16, dy + 164, "WAVEFORM", C_DIM, 1);
+        const char *wn[4] = {"TRI", "SAW", "PULSE", "NOISE"};
+        const uint8_t wb[4] = {SID_CTRL_TRI, SID_CTRL_SAW, SID_CTRL_PULSE, SID_CTRL_NOISE};
+        for (int w = 0; w < 4; w++) {
+            bool on = (gui->ve_wave & wb[w]) != 0;
+            fill_rect(r, dx + 16 + w * 96, dy + 180, 88, 26, on ? (Color){36, 90, 110, 255} : C_BG);
+            draw_rect(r, dx + 16 + w * 96, dy + 180, 88, 26, on ? C_CYAN : C_BORDER);
+            draw_text(r, dx + 36 + w * 96, dy + 189, wn[w], on ? C_CYAN : C_DIM, 1);
+        }
+
+        draw_text(r, dx + 430, dy + 164, "MODULATION & FILTER", C_DIM, 1);
+        const char *mn[3] = {"SYNC", "RING", "FILTER"};
+        const bool mv[3] = {gui->ve_sync, gui->ve_ring, gui->ve_filter};
+        const int mw[3] = {88, 88, 96};
+        for (int m = 0; m < 3; m++) {
+            int mx_m = dx + 430 + m * 96;
+            fill_rect(r, mx_m, dy + 180, mw[m], 26, mv[m] ? (Color){85, 65, 30, 255} : C_BG);
+            draw_rect(r, mx_m, dy + 180, mw[m], 26, mv[m] ? C_AMBER : C_BORDER);
+            draw_text(r, mx_m + 20, dy + 189, mn[m], mv[m] ? C_AMBER : C_DIM, 1);
+        }
+
+        /* PW & PAN bars */
+        char pw_lbl[32], pan_lbl[32];
+        snprintf(pw_lbl, sizeof(pw_lbl), "PULSE WIDTH: %.1f%%", (double)gui->ve_pw * 100.0 / 4096.0);
+        draw_text(r, dx + 16, dy + 220, pw_lbl, C_TEXT, 1);
+        fill_rect(r, dx + 16, dy + 236, 380, 22, C_BG);
+        fill_rect(r, dx + 16, dy + 236, (gui->ve_pw * 380) / 4095, 22, C_CYAN);
+        draw_rect(r, dx + 16, dy + 236, 380, 22, C_BORDER);
+
+        snprintf(pan_lbl, sizeof(pan_lbl), "STAGE PAN: %u (0=L..255=R)", gui->ve_pan);
+        draw_text(r, dx + 430, dy + 220, pan_lbl, C_TEXT, 1);
+        fill_rect(r, dx + 430, dy + 236, 370, 22, C_BG);
+        fill_rect(r, dx + 430, dy + 236, (gui->ve_pan * 370) / 255, 22, C_GREEN);
+        draw_rect(r, dx + 430, dy + 236, 370, 22, C_BORDER);
+
+        /* ADSR Envelope */
+        const char *anames[4] = {"ATTACK", "DECAY", "SUSTAIN", "RELEASE"};
+        uint8_t avals[4] = {gui->ve_attack, gui->ve_decay, gui->ve_sustain, gui->ve_release};
+        for (int i = 0; i < 4; i++) {
+            int ay = dy + 292 + i * 44;
+            char albl[32];
+            snprintf(albl, sizeof(albl), "%-8s %2u", anames[i], avals[i]);
+            draw_text(r, dx + 16, ay + 6, albl, C_TEXT, 1);
+
+            fill_rect(r, dx + 120, ay, 24, 22, C_ACCENT); draw_rect(r, dx + 120, ay, 24, 22, C_BORDER);
+            draw_text(r, dx + 128, ay + 7, "-", C_TEXT, 1);
+
+            fill_rect(r, dx + 150, ay, 480, 22, C_BG);
+            fill_rect(r, dx + 150, ay, (avals[i] * 480) / 15, 22, C_AMBER);
+            draw_rect(r, dx + 150, ay, 480, 22, C_BORDER);
+
+            fill_rect(r, dx + 636, ay, 24, 22, C_ACCENT); draw_rect(r, dx + 636, ay, 24, 22, C_BORDER);
+            draw_text(r, dx + 644, ay + 7, "+", C_TEXT, 1);
+        }
+
+        /* Bottom actions: WRITE TO INIT (cycle 0) & CLOSE */
+        fill_rect(r, dx + 16, dy + dh - 42, 230, 28, (Color){24, 95, 55, 255});
+        draw_rect(r, dx + 16, dy + dh - 42, 230, 28, C_GREEN);
+        draw_text(r, dx + 34, dy + dh - 32, "WRITE TO INIT (cycle 0)", C_TEXT, 1);
+
+        fill_rect(r, dx + dw - 100, dy + dh - 42, 84, 28, C_ACCENT);
+        draw_rect(r, dx + dw - 100, dy + dh - 42, 84, 28, C_BORDER);
+        draw_text(r, dx + dw - 78, dy + dh - 32, "CLOSE", C_TEXT, 1);
     }
 
     SDL_RenderPresent(r);
