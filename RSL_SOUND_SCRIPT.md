@@ -1,0 +1,144 @@
+# Retro Sound Lab — `SoundScript` (`.rslab`) Reference
+
+(This is an AI generated document.)
+
+`SoundScript` (`.rslab`) is the plain-text, chip-neutral synthesis and
+timing language used by **Retro Sound Lab**. It expresses rack
+configuration, bitfield register writes, and exact musical or
+CPU-cycle timing in a C/Verilog-inspired syntax.
+
+---
+
+## 1. Comments & Literals
+
+- **Comments**: `// line comment` and `/* block comment */` (or `#` in
+    some CLI contexts).
+- **Numbers**:
+  - Decimal: `440`, `15`
+  - C64 hex: `$045A`, `$21`
+  - C hex: `0x045A`
+  - Binary: `0b00100001`
+  - Bitwise OR expressions: `SAW | PULSE | GATE`
+- **Note Names** (for `vN.freq` / `vN.note` / `vN.freq_hz`):
+  - Standard pitch names such as `C4`, `A#3`, `Eb2`, `Bb1`, `G5`.
+- **Frequency in Hz** (for `vN.freq_hz` / `vN.hz`):
+  - `440` or `440Hz`.
+
+---
+
+## 2. Rack Configuration (Top-Level)
+
+Configure one or more sound chips (`SID` / `6581` / `8580`, `YM2612` /
+`OPN2`, `YM2608` / `OPNA`) and their stereo routing (`LEFT`/`L`,
+`RIGHT`/`R`, `MONO`/`CENTER`/`C`):
+
+```text
+chip = SID;                 // 1x SID (3 voices: v1..v3)
+chips = 2 * SID;            // 2x SID (6 voices: v1..v3 Left, v4..v6 Right)
+chip[0] = SID, LEFT;        // Explicit slot 0
+chip[1] = SID, RIGHT;       // Explicit slot 1
+chip = YM2612;              // 6 FM channels (v1..v6)
+chip = YM2608;              // 6 FM + 3 SSG channels (v1..v9)
+```
+
+Voices are numbered `v1` through `v24` sequentially across all
+configured chip slots.
+
+---
+
+## 3. Global & Timing Settings
+
+| Field | Alias(es) | Description |
+|---|---|---|
+| `bpm` | — | Tempo in beats per minute (`1..400`, default `120`) |
+| `clock_hz` | — | CPU clock for `cycle(...)` triggers (default `985248` PAL; NTSC is `1022727`) |
+| `loop_beats` | — | Loop duration in beats (`> 0`) |
+| `loop_milli` | — | Loop duration in milliseconds (`> 0`) |
+| `loop_cycles` | — | Loop duration in CPU cycles (`> 0`) |
+| `vol` | `volume` | Master volume (`0..15`, `ZERO_VOLUME`, `HALF_VOLUME`, `MAX_VOLUME`) |
+| `stereo` | — | Stereo enable (`STEREO_ON` / `ON` / `1`, `MONO` / `OFF` / `0`) |
+
+When multiple `loop_*` fields are set, their durations are summed. If
+none are set, duration is `max_block_time + 0.5s`.
+
+---
+
+## 4. Filter Fields (SID)
+
+| Field | Alias(es) | Values / Symbols |
+|---|---|---|
+| `filter.mode` | — | Bitmask: `FILTER_OFF` (`0`), `LP` (`1`), `BP` (`2`), `HP` (`4`), e.g. `LP \| BP` |
+| `filter.lp` | — | `ON`/`OFF` (`1`/`0`) |
+| `filter.bp` | — | `ON`/`OFF` (`1`/`0`) |
+| `filter.hp` | — | `ON`/`OFF` (`1`/`0`) |
+| `filter.cutoff` | `cutoff` | 11-bit cutoff (`0..2047`, `CUTOFF_MIN`, `CUTOFF_MID`, `CUTOFF_MAX`) |
+| `filter.res` | `res` | 4-bit resonance (`0..15`, `RES_NONE`, `RES_MID`, `RES_MAX`) |
+| `filter.route` | `route` | Bitmask: `ROUTE_NONE`, `ROUTE_V1`, `ROUTE_V2`, `ROUTE_V3`, `ROUTE_ALL` |
+| `v3_off` | `voice3_off` | Disconnect Voice 3 from audio output (`ON`/`OFF`) |
+
+---
+
+## 5. Per-Voice Fields (`v1`..`v24`)
+
+| Field | Alias(es) | Description |
+|---|---|---|
+| `vN.freq` | `vN.note` | Note literal (`A4`, `Eb2`) or 16-bit SID frequency word (`$045A`) |
+| `vN.freq_hz` | `vN.hz` | Explicit frequency in Hz (`440Hz`) |
+| `vN.freq_lo` | — | Low 8 bits of SID frequency register |
+| `vN.freq_hi` | — | High 8 bits of SID frequency register |
+| `vN.pw` | — | 12-bit pulse width (`0..4095`, `PW_THIN`, `PW_NARROW`, `PW_SQUARE`, `PW_WIDE`) |
+| `vN.pw_lo` | — | Low 8 bits of SID pulse width |
+| `vN.pw_hi` | — | High 4 bits of SID pulse width |
+| `vN.ctrl` | — | Raw 8-bit SID control register (`$21` = SAW + GATE) |
+| `vN.wave` | — | `WAVE_OFF`, `TRI`, `SAW`, `PULSE`, `NOISE` (combinable with `\|`) |
+| `vN.tri`, `vN.saw`, `vN.pulse`, `vN.noise` | — | Individual waveform bit toggles (`ON`/`OFF`) |
+| `vN.gate`, `vN.sync`, `vN.ring`, `vN.test` | — | Control bit toggles (`ON`/`OFF`) |
+| `vN.attack` | — | 4-bit attack (`0..15`, `ATK_INSTANT`, `ATK_FAST`, `ATK_MED`, `ATK_SLOW`, `ATK_MAX`) |
+| `vN.decay` | — | 4-bit decay (`0..15`, `DEC_FAST`, `DEC_MED`, `DEC_SLOW`) |
+| `vN.sustain` | — | 4-bit sustain (`0..15`, `SUS_ZERO`, `SUS_HALF`, `SUS_MAX`) |
+| `vN.release` | — | 4-bit release (`0..15`, `REL_FAST`, `REL_MED`, `REL_SLOW`) |
+| `vN.pan` | — | Stereo pan (`0..255`, `PAN_LEFT`=0, `PAN_CENTER`=128, `PAN_RIGHT`=255) |
+| `vN.filter` | — | Route voice `N` through SID filter (`ON`/`OFF`) |
+| `vN.algo` | — | YM2612 / YM2608 FM algorithm (`0..7`) |
+| `vN.fb` | `vN.feedback` | YM2612 / YM2608 FM self-feedback (`0..7`) |
+
+---
+
+## 6. Timed Blocks (`beat`, `milli`, `cycle`, `every`)
+
+Timed blocks execute assignments when the script clock reaches the target time:
+
+```text
+beat(0) { v1.freq = A4; v1.gate = ON; }
+beat(0.5) + milli(35) { v1.gate = OFF; }
+milli(20): v1.freq_lo = $2C; v1.freq_hi = $10;
+cycle(19890) { v3.pw = $0000; }
+every beat(0.5) { v2.gate = OFF; }
+```
+
+### Time Calculation
+Each block's trigger time in seconds is:
+
+$$\text{time\_sec} = \text{beats} \cdot \frac{60}{\text{bpm}} + \frac{\text{milli}}{1000} + \frac{\text{cycles}}{\text{clock\_hz}}$$
+
+- **`beat(N)` / `milli(MS)` / `cycle(C)`** can be combined with `+` and `-`.
+- **`every <time_expr> { ... }`** fires repeatedly every `<time_expr>` seconds.
+- **Block body**: Either `{ stmt1; stmt2; }` (multi-line or single-line) or `: stmt1; stmt2;` (to end of line).
+
+---
+
+## 7. Cycle-Exact `.sid` Conversion Model
+
+When importing a `.sid` file (with `RSLAB_SAMPLE_FRAMES` unset),
+**Retro Sound Lab** emulates the 6502 `init` and `play` routines and
+reduces the resulting SID writes into a linear `cycle(N) { ... }`
+stream:
+
+- `clock_hz` is set to `985248` (PAL) or `1022727` (NTSC).
+- Nearby intra-frame writes (within `RSLAB_CYCLE_WINDOW`, default
+  `256` cycles) are grouped unless a register is rewritten (preserving
+  hard-restart gate toggles and digi writes).
+- Paired 8-bit register writes within 10 cycles are coalesced into
+  16-bit writes (`vN.freq`, `vN.pw`, `filter.cutoff`).
+- Redundant writes of the same value to a register are eliminated.
+
