@@ -79,6 +79,7 @@ typedef struct {
     uint32_t      cached_doc_gen;
     bool          analysis_sample_frames;
     int           analysis_window;
+    bool          analysis_show_script;
 
     /* Player quick browser scroll */
     int           quick_scroll;

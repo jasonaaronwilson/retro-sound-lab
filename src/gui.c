@@ -918,20 +918,20 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
         if (gui->mode == GUI_MODE_ANALYSIS) {
             const int vis_rows = 26;
-            if (pt_in(mx, my, 16, 228, 498, 408)) {
-                int max_s = gui->dis_listing.count - vis_rows;
-                if (max_s < 0) max_s = 0;
-                gui->dis_scroll -= ev->wheel.y * 4;
-                if (gui->dis_scroll < 0) gui->dis_scroll = 0;
-                if (gui->dis_scroll > max_s) gui->dis_scroll = max_s;
-                return true;
-            }
-            if (pt_in(mx, my, 526, 228, 498, 408)) {
-                int max_s = gui->scr_listing.count - vis_rows;
-                if (max_s < 0) max_s = 0;
-                gui->scr_scroll -= ev->wheel.y * 4;
-                if (gui->scr_scroll < 0) gui->scr_scroll = 0;
-                if (gui->scr_scroll > max_s) gui->scr_scroll = max_s;
+            if (pt_in(mx, my, 16, 228, 1008, 408)) {
+                if (!gui->analysis_show_script) {
+                    int max_s = gui->dis_listing.count - vis_rows;
+                    if (max_s < 0) max_s = 0;
+                    gui->dis_scroll -= ev->wheel.y * 4;
+                    if (gui->dis_scroll < 0) gui->dis_scroll = 0;
+                    if (gui->dis_scroll > max_s) gui->dis_scroll = max_s;
+                } else {
+                    int max_s = gui->scr_listing.count - vis_rows;
+                    if (max_s < 0) max_s = 0;
+                    gui->scr_scroll -= ev->wheel.y * 4;
+                    if (gui->scr_scroll < 0) gui->scr_scroll = 0;
+                    if (gui->scr_scroll > max_s) gui->scr_scroll = max_s;
+                }
                 return true;
             }
         }
@@ -1149,33 +1149,12 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 gui_reimport_analysis(gui, cli);
                 return true;
             }
-            if (pt_in(mx, my, 28, 156, 92, 22)) {
-                gui->save_dialog_open = true;
-                gui->save_is_export = false;
-                gui->save_is_listing = true;
-                gui->dis_is_script = false;
-                gui_default_save_name(cli, ".asm", gui->save_filename, sizeof(gui->save_filename));
+            if (pt_in(mx, my, 28, 156, 150, 22)) {
+                gui->analysis_show_script = false;
                 return true;
             }
-            if (pt_in(mx, my, 128, 156, 104, 22)) {
-                gui->save_dialog_open = true;
-                gui->save_is_export = false;
-                gui->save_is_listing = false;
-                gui_default_save_name(cli, ".rslab", gui->save_filename, sizeof(gui->save_filename));
-                return true;
-            }
-            if (pt_in(mx, my, 240, 156, 92, 22)) {
-                gui->save_dialog_open = true;
-                gui->save_is_export = false;
-                gui->save_is_listing = false;
-                gui_default_save_name(cli, ".sid", gui->save_filename, sizeof(gui->save_filename));
-                return true;
-            }
-            if (pt_in(mx, my, 340, 156, 92, 22)) {
-                gui->save_dialog_open = true;
-                gui->save_is_export = false;
-                gui->save_is_listing = false;
-                gui_default_save_name(cli, ".wav", gui->save_filename, sizeof(gui->save_filename));
+            if (pt_in(mx, my, 186, 156, 178, 22)) {
+                gui->analysis_show_script = true;
                 return true;
             }
             return true;
@@ -1564,15 +1543,17 @@ void gui_render(GuiState *gui, CliContext *cli) {
         fill_rect(r, 238, 124, 90, 22, (Color){24, 95, 55, 255}); draw_rect(r, 238, 124, 90, 22, C_GREEN);
         draw_text(r, 246, 131, "RE-IMPORT", C_TEXT, 1);
 
-        /* Export buttons */
-        fill_rect(r, 28, 156, 92, 22, C_ACCENT); draw_rect(r, 28, 156, 92, 22, C_AMBER);
-        draw_text(r, 38, 163, "SAVE .ASM", C_AMBER, 1);
-        fill_rect(r, 128, 156, 104, 22, C_ACCENT); draw_rect(r, 128, 156, 104, 22, C_CYAN);
-        draw_text(r, 136, 163, "SAVE .RSLAB", C_CYAN, 1);
-        fill_rect(r, 240, 156, 92, 22, C_ACCENT); draw_rect(r, 240, 156, 92, 22, C_BORDER);
-        draw_text(r, 252, 163, "EXP .SID", C_TEXT, 1);
-        fill_rect(r, 340, 156, 92, 22, C_ACCENT); draw_rect(r, 340, 156, 92, 22, C_BORDER);
-        draw_text(r, 352, 163, "EXP .WAV", C_TEXT, 1);
+        /* View switcher: 6502 Assembly vs. SoundScript (.rslab) */
+        bool show_scr = gui->analysis_show_script;
+        fill_rect(r, 28, 156, 150, 22, !show_scr ? (Color){36, 62, 102, 255} : C_BG);
+        draw_rect(r, 28, 156, 150, 22, !show_scr ? C_AMBER : C_BORDER);
+        draw_text(r, 44, 163, "6502 ASSEMBLY", !show_scr ? C_AMBER : C_DIM, 1);
+        if (!show_scr) fill_rect(r, 44, 173, 13 * 8, 2, C_AMBER);
+
+        fill_rect(r, 186, 156, 178, 22, show_scr ? (Color){36, 62, 102, 255} : C_BG);
+        draw_rect(r, 186, 156, 178, 22, show_scr ? C_CYAN : C_BORDER);
+        draw_text(r, 200, 163, "SOUNDSCRIPT (.rslab)", show_scr ? C_CYAN : C_DIM, 1);
+        if (show_scr) fill_rect(r, 200, 173, 19 * 8, 2, C_CYAN);
 
         /* Bytecode footer summary if present */
         if (gui->scr_listing.count > 0) {
@@ -1707,36 +1688,26 @@ void gui_render(GuiState *gui, CliContext *cli) {
     }
 
     if (gui->mode == GUI_MODE_ANALYSIS) {
-        /* Docked Split-Pane Code Viewer (y=228..636) */
+        /* Full-width Tabbed Code Viewer (y=228..636) */
         const int ph = 408, row_h = 14, vis_rows = (ph - 32) / row_h;
-        /* Left: 6502 Disassembly */
-        fill_rect(r, 16, 228, 498, ph, C_PANEL);
-        draw_rect(r, 16, 228, 498, ph, C_AMBER);
-        char lhdr[64];
-        snprintf(lhdr, sizeof(lhdr), "6502 DISASSEMBLY [%d/%d]",
-                 gui->dis_listing.count > 0 ? gui->dis_scroll + 1 : 0, gui->dis_listing.count);
-        draw_text(r, 24, 236, lhdr, C_AMBER, 1);
-        fill_rect(r, 22, 254, 486, ph - 32, C_BG);
-        for (int row = 0; row < vis_rows; row++) {
-            int idx = gui->dis_scroll + row;
-            if (idx >= gui->dis_listing.count) break;
-            const char *ln = gui->dis_listing.lines[idx];
-            if (ln && ln[0]) gui_draw_code_line(r, 28, 258 + row * row_h, ln, false);
-        }
+        bool show_scr = gui->analysis_show_script;
+        const DisasmListing *lst = show_scr ? &gui->scr_listing : &gui->dis_listing;
+        int cur_scr = show_scr ? gui->scr_scroll : gui->dis_scroll;
+        Color ac = show_scr ? C_CYAN : C_AMBER;
 
-        /* Right: SoundScript */
-        fill_rect(r, 526, 228, 498, ph, C_PANEL);
-        draw_rect(r, 526, 228, 498, ph, C_CYAN);
-        char rhdr[64];
-        snprintf(rhdr, sizeof(rhdr), "SOUNDSCRIPT (.rslab) [%d/%d]",
-                 gui->scr_listing.count > 0 ? gui->scr_scroll + 1 : 0, gui->scr_listing.count);
-        draw_text(r, 534, 236, rhdr, C_CYAN, 1);
-        fill_rect(r, 532, 254, 486, ph - 32, C_BG);
+        fill_rect(r, 16, 228, 1008, ph, C_PANEL);
+        draw_rect(r, 16, 228, 1008, ph, ac);
+        char hdr[96];
+        snprintf(hdr, sizeof(hdr), "%s  [%d/%d]  (Scroll: Mouse Wheel)",
+                 show_scr ? "SOUNDSCRIPT (.rslab)" : "6502 DISASSEMBLY (2-PASS PROFILED)",
+                 lst->count > 0 ? cur_scr + 1 : 0, lst->count);
+        draw_text(r, 24, 236, hdr, ac, 1);
+        fill_rect(r, 22, 254, 996, ph - 32, C_BG);
         for (int row = 0; row < vis_rows; row++) {
-            int idx = gui->scr_scroll + row;
-            if (idx >= gui->scr_listing.count) break;
-            const char *ln = gui->scr_listing.lines[idx];
-            if (ln && ln[0]) gui_draw_code_line(r, 538, 258 + row * row_h, ln, true);
+            int idx = cur_scr + row;
+            if (idx >= lst->count) break;
+            const char *ln = lst->lines[idx];
+            if (ln && ln[0]) gui_draw_code_line(r, 28, 258 + row * row_h, ln, show_scr);
         }
     } else {
     /* 4. Three Voice Cards (for active voice_bank) */
