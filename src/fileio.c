@@ -464,34 +464,114 @@ static void cycle_capture_hook(void *userdata, uint16_t addr, uint8_t val) {
     };
 }
 
-static void sb_append_sid_reg_assign(
-    StrBuf *sb, int chip, int reg, uint8_t val,
+static void sb_append_wave_sym(StrBuf *sb, uint8_t w) {
+    if (w == 0) {
+        sb_appendf(sb, "WAVE_OFF");
+        return;
+    }
+    bool first = true;
+    const struct { uint8_t bit; const char *name; } wmap[4] = {
+        {1, "TRI"}, {2, "SAW"}, {4, "PULSE"}, {8, "NOISE"}
+    };
+    for (int i = 0; i < 4; i++) {
+        if (w & wmap[i].bit) {
+            sb_appendf(sb, "%s%s", first ? "" : " | ", wmap[i].name);
+            first = false;
+        }
+    }
+}
+
+static int sb_append_sid_reg_diff(
+    StrBuf *sb, int chip, int reg, uint8_t val, uint8_t prev_val, bool has_prev,
     uint8_t fc_lo[2], uint8_t fc_hi[2]
 ) {
+    int added = 0;
     if (reg < 21) {
         int v = reg / 7;
         int vn = chip * 3 + v + 1;
         int sub = reg % 7;
         switch (sub) {
-            case 0: sb_appendf(sb, " v%d.freq_lo = $%02X;", vn, val); break;
-            case 1: sb_appendf(sb, " v%d.freq_hi = $%02X;", vn, val); break;
-            case 2: sb_appendf(sb, " v%d.pw_lo = $%02X;", vn, val); break;
-            case 3: sb_appendf(sb, " v%d.pw_hi = $%02X;", vn, val & 0x0F); break;
-            case 4: sb_appendf(sb, " v%d.ctrl = $%02X;", vn, val); break;
-            case 5: sb_appendf(sb, " v%d.attack = %u; v%d.decay = %u;", vn, (val >> 4) & 0x0F, vn, val & 0x0F); break;
-            case 6: sb_appendf(sb, " v%d.sustain = %u; v%d.release = %u;", vn, (val >> 4) & 0x0F, vn, val & 0x0F); break;
+            case 0: sb_appendf(sb, " v%d.freq_lo = $%02X;", vn, val); added = 1; break;
+            case 1: sb_appendf(sb, " v%d.freq_hi = $%02X;", vn, val); added = 1; break;
+            case 2: sb_appendf(sb, " v%d.pw_lo = $%02X;", vn, val); added = 1; break;
+            case 3: sb_appendf(sb, " v%d.pw_hi = $%02X;", vn, val & 0x0F); added = 1; break;
+            case 4: {
+                uint8_t wn = (val >> 4) & 0x0F, wo = (prev_val >> 4) & 0x0F;
+                if (!has_prev || wn != wo) {
+                    sb_appendf(sb, " v%d.wave = ", vn);
+                    sb_append_wave_sym(sb, wn);
+                    sb_appendf(sb, ";");
+                    added++;
+                }
+                if (!has_prev || (val & 0x01) != (prev_val & 0x01)) {
+                    sb_appendf(sb, " v%d.gate = %u;", vn, val & 0x01);
+                    added++;
+                }
+                if (!has_prev || ((val >> 1) & 1) != ((prev_val >> 1) & 1)) {
+                    sb_appendf(sb, " v%d.sync = %u;", vn, (val >> 1) & 1);
+                    added++;
+                }
+                if (!has_prev || ((val >> 2) & 1) != ((prev_val >> 2) & 1)) {
+                    sb_appendf(sb, " v%d.ring = %u;", vn, (val >> 2) & 1);
+                    added++;
+                }
+                if (!has_prev || ((val >> 3) & 1) != ((prev_val >> 3) & 1)) {
+                    sb_appendf(sb, " v%d.test = %u;", vn, (val >> 3) & 1);
+                    added++;
+                }
+                break;
+            }
+            case 5:
+                if (!has_prev || ((val >> 4) & 0x0F) != ((prev_val >> 4) & 0x0F)) {
+                    sb_appendf(sb, " v%d.attack = %u;", vn, (val >> 4) & 0x0F);
+                    added++;
+                }
+                if (!has_prev || (val & 0x0F) != (prev_val & 0x0F)) {
+                    sb_appendf(sb, " v%d.decay = %u;", vn, val & 0x0F);
+                    added++;
+                }
+                break;
+            case 6:
+                if (!has_prev || ((val >> 4) & 0x0F) != ((prev_val >> 4) & 0x0F)) {
+                    sb_appendf(sb, " v%d.sustain = %u;", vn, (val >> 4) & 0x0F);
+                    added++;
+                }
+                if (!has_prev || (val & 0x0F) != (prev_val & 0x0F)) {
+                    sb_appendf(sb, " v%d.release = %u;", vn, val & 0x0F);
+                    added++;
+                }
+                break;
         }
     } else if (reg == 21 || reg == 22) {
         if (reg == 21) fc_lo[chip] = val;
         else           fc_hi[chip] = val;
         uint16_t fc = (uint16_t)(((uint16_t)fc_hi[chip] << 3) | (fc_lo[chip] & 0x07));
         sb_appendf(sb, " filter.cutoff = %u;", fc);
+        added = 1;
     } else if (reg == 23) {
-        sb_appendf(sb, " filter.res = %u; filter.route = %u;", (val >> 4) & 0x0F, val & 0x07);
+        if (!has_prev || ((val >> 4) & 0x0F) != ((prev_val >> 4) & 0x0F)) {
+            sb_appendf(sb, " filter.res = %u;", (val >> 4) & 0x0F);
+            added++;
+        }
+        if (!has_prev || (val & 0x07) != (prev_val & 0x07)) {
+            sb_appendf(sb, " filter.route = %u;", val & 0x07);
+            added++;
+        }
     } else if (reg == 24) {
-        sb_appendf(sb, " vol = %u; filter.mode = %u; v3_off = %u;",
-                   val & 0x0F, (val >> 4) & 0x07, (val >> 7) & 1);
+        if (!has_prev || (val & 0x0F) != (prev_val & 0x0F)) {
+            sb_appendf(sb, " vol = %u;", val & 0x0F);
+            added++;
+        }
+        if (!has_prev || ((val >> 4) & 0x07) != ((prev_val >> 4) & 0x07)) {
+            sb_appendf(sb, " filter.mode = %u;", (val >> 4) & 0x07);
+            added++;
+        }
+        if (!has_prev || ((val >> 7) & 1) != ((prev_val >> 7) & 1)) {
+            sb_appendf(sb, " v3_off = %u;", (val >> 7) & 1);
+            added++;
+        }
     }
+    return added;
 }
 
 bool sidfile_import_cycles_to_rslab(
@@ -595,7 +675,39 @@ bool sidfile_import_cycles_to_rslab(
     uint8_t prev_reg[2][25];
     bool prev_valid[2][25];
     memset(prev_reg, 0, sizeof(prev_reg));
-    memset(prev_valid, 0, sizeof(prev_valid));
+    memset(prev_valid, 1, sizeof(prev_valid));
+
+    /* Cycle 0 init block: explicitly initialize all registers of all chips */
+    int num_chips = (info.second_sid_addr != 0) ? 2 : 1;
+    {
+        StrBuf init_blk = {0};
+        int in_init = 0;
+        for (int c = 0; c < num_chips; c++) {
+            for (int v = 0; v < 3; v++) {
+                int vn = c * 3 + v + 1;
+                if (in_init + 11 >= SCRIPT_MAX_ASSIGNS_PER_BLOCK) {
+                    sb_appendf(&sb, "cycle(0) {%s }\n", init_blk.data ? init_blk.data : "");
+                    init_blk.len = 0;
+                    if (init_blk.data) init_blk.data[0] = '\0';
+                    in_init = 0;
+                }
+                sb_appendf(&init_blk,
+                           " v%d.freq = $0000; v%d.pw = $0000;"
+                           " v%d.wave = WAVE_OFF; v%d.gate = 0; v%d.sync = 0; v%d.ring = 0; v%d.test = 0;"
+                           " v%d.attack = 0; v%d.decay = 0; v%d.sustain = 0; v%d.release = 0;",
+                           vn, vn, vn, vn, vn, vn, vn, vn, vn, vn, vn);
+                in_init += 11;
+            }
+        }
+        if (in_init + 6 >= SCRIPT_MAX_ASSIGNS_PER_BLOCK) {
+            sb_appendf(&sb, "cycle(0) {%s }\n", init_blk.data ? init_blk.data : "");
+            init_blk.len = 0;
+            if (init_blk.data) init_blk.data[0] = '\0';
+        }
+        sb_appendf(&init_blk, " filter.cutoff = 0; filter.res = 0; filter.route = 0; vol = 0; filter.mode = 0; v3_off = 0;");
+        sb_appendf(&sb, "cycle(0) {%s }\n", init_blk.data);
+        free(init_blk.data);
+    }
 
     uint64_t mov8_count = 0, mov16_count = 0, nop16_count = 0, prev_cyc = 0;
 
@@ -673,18 +785,23 @@ bool sidfile_import_cycles_to_rslab(
             } else {
                 bool same = prev_valid[chip][ev->reg] && prev_reg[chip][ev->reg] == ev->val;
                 if (!same) {
-                    int needed = (ev->reg == 5 || ev->reg == 6 || ev->reg == 23) ? 2 : (ev->reg == 24 ? 3 : 1);
-                    if (in_blk + needed >= SCRIPT_MAX_ASSIGNS_PER_BLOCK) {
+                    int max_needed = (ev->reg == 4 || ev->reg == 11 || ev->reg == 18) ? 5 :
+                                     ((ev->reg == 24) ? 3 : ((ev->reg == 5 || ev->reg == 6 || ev->reg == 23) ? 2 : 1));
+                    if (in_blk + max_needed >= SCRIPT_MAX_ASSIGNS_PER_BLOCK) {
                         sb_appendf(&sb, "cycle(%llu) {%s }\n", (unsigned long long)cyc, line.data ? line.data : "");
                         line.len = 0;
                         if (line.data) line.data[0] = '\0';
                         in_blk = 0;
                     }
-                    sb_append_sid_reg_assign(&line, chip, ev->reg, ev->val, fc_lo, fc_hi);
+                    int added = sb_append_sid_reg_diff(&line, chip, ev->reg, ev->val,
+                                                       prev_reg[chip][ev->reg], prev_valid[chip][ev->reg],
+                                                       fc_lo, fc_hi);
                     prev_valid[chip][ev->reg] = true;
                     prev_reg[chip][ev->reg] = ev->val;
-                    mov8_count++;
-                    in_blk += needed;
+                    if (added > 0) {
+                        mov8_count++;
+                        in_blk += added;
+                    }
                 }
             }
             i++;
