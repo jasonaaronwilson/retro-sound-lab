@@ -673,6 +673,67 @@ static void gui_eval_rslab_at_time(GuiState *gui, CliContext *cli, double target
     free(sim);
 }
 
+static void gui_scroll_script_to_time(GuiState *gui, double target_sec, double bpm, double clk) {
+    if (gui->scr_listing.count <= 0) return;
+    int best_idx = -1;
+    double best_diff = 1e30;
+    double prev_t = 0.0;
+    for (int i = 0; i < gui->scr_listing.count; i++) {
+        const char *ln = gui->scr_listing.lines[i];
+        if (!ln) continue;
+        const char *p = ln;
+        while (*p == ' ' || *p == '\t') p++;
+        bool rel = false;
+        if (*p == '+') {
+            rel = true;
+            p++;
+            while (*p == ' ' || *p == '\t') p++;
+        }
+        double dt = 0.0;
+        if (gui_parse_line_time_sec(p, bpm, clk, &dt)) {
+            double t = rel ? (prev_t + dt) : dt;
+            prev_t = t;
+            double d = fabs(t - target_sec);
+            if (d < best_diff) {
+                best_diff = d;
+                best_idx = i;
+            }
+        }
+    }
+    if (best_idx >= 0) {
+        gui->scr_selected_line = best_idx;
+        const int vis_rows = 26;
+        int scroll = best_idx - 4;
+        if (scroll < 0) scroll = 0;
+        int max_s = gui->scr_listing.count - vis_rows;
+        if (max_s < 0) max_s = 0;
+        if (scroll > max_s) scroll = max_s;
+        gui->scr_scroll = scroll;
+    }
+}
+
+static void gui_toggle_play_pause(GuiState *gui, CliContext *cli) {
+    SDL_LockMutex(cli->lock);
+    if (!cli->script->loaded) {
+        script_start_demo_for_rack(cli->script, cli->rack);
+    } else {
+        cli->script->running = !cli->script->running;
+        if (!cli->script->running) {
+            rack_silence_all(cli->rack);
+        }
+    }
+    bool playing = cli->script->running;
+    double elapsed = cli->script->elapsed_sec;
+    double bpm = cli->script->bpm;
+    double clk = cli->script->clock_hz;
+    SDL_UnlockMutex(cli->lock);
+    if (!playing) {
+        gui_scroll_script_to_time(gui, elapsed, bpm, clk);
+        gui_eval_rslab_at_time(gui, cli, elapsed);
+    }
+    snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", playing ? "Playing" : "Paused");
+}
+
 static void gui_reimport_analysis(GuiState *gui, CliContext *cli) {
     char fname[128] = {0};
     int song = 1;
@@ -1193,18 +1254,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
         if (sym == SDLK_SPACE) {
-            SDL_LockMutex(cli->lock);
-            if (!cli->script->loaded) {
-                script_start_demo_for_rack(cli->script, cli->rack);
-            } else {
-                cli->script->running = !cli->script->running;
-                if (!cli->script->running) {
-                    rack_silence_all(cli->rack);
-                }
-            }
-            bool playing = cli->script->running;
-            SDL_UnlockMutex(cli->lock);
-            snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", playing ? "Playing" : "Paused");
+            gui_toggle_play_pause(gui, cli);
             return true;
         }
         if (sym == SDLK_F1) { gui->active_voice = gui->voice_bank * 3 + 0; return true; }
@@ -1338,18 +1388,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
 
         /* 3. Play / Pause button */
         if (pt_in(mx, my, 320, 8, 76, 24)) {
-            SDL_LockMutex(cli->lock);
-            if (!cli->script->loaded) {
-                script_start_demo_for_rack(cli->script, cli->rack);
-            } else {
-                cli->script->running = !cli->script->running;
-                if (!cli->script->running) {
-                    rack_silence_all(cli->rack);
-                }
-            }
-            bool playing = cli->script->running;
-            SDL_UnlockMutex(cli->lock);
-            snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", playing ? "Playing" : "Paused");
+            gui_toggle_play_pause(gui, cli);
             return true;
         }
 
