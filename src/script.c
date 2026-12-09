@@ -93,10 +93,32 @@ static bool lookup_symbol(const char *s, uint32_t *out) {
 static bool parse_atom_value(const char *s, BitfieldId field, uint32_t *out, double *out_hz, bool *out_is_hz) {
     if (lookup_symbol(s, out)) return true;
 
-    /* Note literal for freq/note fields (e.g. C4, A#3, Eb2) -> abstract Hz! */
+    /* Note literal for freq/note fields (e.g. C4, A#3, A5 - 0.50Hz) -> abstract Hz! */
     if ((field == BF_FREQ || field == BF_FREQ_HZ) && isalpha((unsigned char)s[0])) {
-        double hz = sid_note_to_hz(s);
+        char note_buf[8] = {0};
+        int ni = 0;
+        const char *np = s;
+        note_buf[ni++] = *np++;
+        if (*np == '#' || *np == 'b' || *np == 'B') note_buf[ni++] = *np++;
+        if (isdigit((unsigned char)*np)) note_buf[ni++] = *np++;
+        note_buf[ni] = '\0';
+
+        double hz = sid_note_to_hz(note_buf);
         if (hz > 0.0) {
+            while (*np && isspace((unsigned char)*np)) np++;
+            if (*np == '+' || *np == '-') {
+                char op = *np++;
+                while (*np && isspace((unsigned char)*np)) np++;
+                char *oend = NULL;
+                double off = strtod(np, &oend);
+                if (oend == np) return false;
+                while (*oend && isspace((unsigned char)*oend)) oend++;
+                if (*oend != '\0' && strcasecmp(oend, "hz") != 0) return false;
+                hz += (op == '+') ? off : -off;
+                if (hz < 0.0) hz = 0.0;
+            } else if (*np != '\0') {
+                return false;
+            }
             *out_hz = hz;
             *out_is_hz = true;
             double word = (hz * 16777216.0) / SID_CLOCK_PAL;

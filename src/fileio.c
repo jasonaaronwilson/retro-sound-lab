@@ -5,6 +5,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdarg.h>
+#include <math.h>
 
 static uint16_t be16(const uint8_t *p) {
     return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
@@ -576,6 +577,59 @@ static int sb_append_sid_reg_diff(
     return added;
 }
 
+static void sb_append_freq_val(StrBuf *sb, uint16_t freq, uint32_t clock_hz) {
+    if (freq == 0) {
+        sb_appendf(sb, "$0000");
+        return;
+    }
+    double hz = (double)freq * (double)clock_hz / 16777216.0;
+    if (hz < 15.0) {
+        sb_appendf(sb, "$%04X", freq);
+        return;
+    }
+    double midi_f = 69.0 + 12.0 * log2(hz / 440.0);
+    int midi = (int)(midi_f + (midi_f >= 0.0 ? 0.5 : -0.5));
+    if (midi < 0 || midi > 127) {
+        sb_appendf(sb, "$%04X", freq);
+        return;
+    }
+    static const char *const nnames[12] = {
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+    };
+    int note = midi % 12;
+    int oct = (midi / 12) - 1;
+    double note_hz = 440.0 * pow(2.0, (double)(midi - 69) / 12.0);
+    uint16_t ideal_word = (uint16_t)(note_hz * 16777216.0 / (double)clock_hz + 0.5);
+    if (freq == ideal_word || fabs(hz - note_hz) < 0.05) {
+        sb_appendf(sb, "%s%d", nnames[note], oct);
+    } else {
+        double diff = hz - note_hz;
+        sb_appendf(sb, "%s%d %c %.2fHz", nnames[note], oct, diff >= 0.0 ? '+' : '-', fabs(diff));
+    }
+}
+
+static void sb_emit_cycle_block(StrBuf *sb, uint64_t cyc, const char *body) {
+    char hdr[48];
+    snprintf(hdr, sizeof(hdr), "cycle(%llu) {", (unsigned long long)cyc);
+    const char *b = body ? body : "";
+    size_t single_len = strlen(hdr) + strlen(b) + 2; /* + " }" */
+    if (single_len <= 80) {
+        sb_appendf(sb, "%s%s }\n", hdr, b);
+        return;
+    }
+    sb_appendf(sb, "%s\n", hdr);
+    const char *p = b;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        const char *semi = strchr(p, ';');
+        size_t slen = semi ? (size_t)(semi - p + 1) : strlen(p);
+        sb_appendf(sb, "    %.*s\n", (int)slen, p);
+        p += slen;
+    }
+    sb_appendf(sb, "}\n");
+}
+
 static inline uint64_t mix64(uint64_t x) {
     x ^= x >> 30;
     x *= 0xbf58476d1ce4e5b9ULL;
@@ -856,7 +910,7 @@ bool sidfile_import_cycles_to_rslab(
             for (int v = 0; v < 3; v++) {
                 int vn = c * 3 + v + 1;
                 if (in_init + 11 >= SCRIPT_MAX_ASSIGNS_PER_BLOCK) {
-                    sb_appendf(&sb, "cycle(0) {%s }\n", init_blk.data ? init_blk.data : "");
+                    sb_emit_cycle_block(&sb, 0, init_blk.data);
                     init_blk.len = 0;
                     if (init_blk.data) init_blk.data[0] = '\0';
                     in_init = 0;
@@ -870,12 +924,12 @@ bool sidfile_import_cycles_to_rslab(
             }
         }
         if (in_init + 6 >= SCRIPT_MAX_ASSIGNS_PER_BLOCK) {
-            sb_appendf(&sb, "cycle(0) {%s }\n", init_blk.data ? init_blk.data : "");
+            sb_emit_cycle_block(&sb, 0, init_blk.data);
             init_blk.len = 0;
             if (init_blk.data) init_blk.data[0] = '\0';
         }
         sb_appendf(&init_blk, " filter.cutoff = 0; filter.res = 0; filter.route = 0; vol = 0; filter.mode = 0; v3_off = 0;");
-        sb_appendf(&sb, "cycle(0) {%s }\n", init_blk.data);
+        sb_emit_cycle_block(&sb, 0, init_blk.data);
         free(init_blk.data);
     }
 
@@ -926,7 +980,7 @@ bool sidfile_import_cycles_to_rslab(
                             prev_reg[chip][r_lo] == lo && prev_reg[chip][r_hi] == hi;
                 if (!same) {
                     if (in_blk + 1 >= SCRIPT_MAX_ASSIGNS_PER_BLOCK) {
-                        sb_appendf(&sb, "cycle(%llu) {%s }\n", (unsigned long long)cyc, line.data ? line.data : "");
+                        sb_emit_cycle_block(&sb, cyc, line.data);
                         line.len = 0;
                         if (line.data) line.data[0] = '\0';
                         in_blk = 0;
@@ -936,7 +990,9 @@ bool sidfile_import_cycles_to_rslab(
                         int sub = ev->reg % 7;
                         if (sub == 0 || sub == 1) {
                             uint16_t freq = (uint16_t)(((uint16_t)hi << 8) | lo);
-                            sb_appendf(&line, " v%d.freq = $%04X;", vn, freq);
+                            sb_appendf(&line, " v%d.freq = ", vn);
+                            sb_append_freq_val(&line, freq, clock_hz);
+                            sb_appendf(&line, ";");
                         } else {
                             uint16_t pw = (uint16_t)(((uint16_t)(hi & 0x0F) << 8) | lo);
                             sb_appendf(&line, " v%d.pw = $%04X;", vn, pw);
@@ -958,7 +1014,7 @@ bool sidfile_import_cycles_to_rslab(
                     int max_needed = (ev->reg == 4 || ev->reg == 11 || ev->reg == 18) ? 5 :
                                      ((ev->reg == 24) ? 3 : ((ev->reg == 5 || ev->reg == 6 || ev->reg == 23) ? 2 : 1));
                     if (in_blk + max_needed >= SCRIPT_MAX_ASSIGNS_PER_BLOCK) {
-                        sb_appendf(&sb, "cycle(%llu) {%s }\n", (unsigned long long)cyc, line.data ? line.data : "");
+                        sb_emit_cycle_block(&sb, cyc, line.data);
                         line.len = 0;
                         if (line.data) line.data[0] = '\0';
                         in_blk = 0;
@@ -982,7 +1038,7 @@ bool sidfile_import_cycles_to_rslab(
                 nop16_count += (delta + 65534ULL) / 65535ULL;
                 prev_cyc = cyc;
             }
-            sb_appendf(&sb, "cycle(%llu) {%s }\n", (unsigned long long)cyc, line.data);
+            sb_emit_cycle_block(&sb, cyc, line.data);
         }
         free(line.data);
     }

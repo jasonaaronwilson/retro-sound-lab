@@ -156,7 +156,7 @@ static void test_examples_and_cycle_script(void) {
     const char *rel_txt =
         "chip = SID;\n"
         "clock_hz = 1000000;\n"
-        "cycle(100) { v1.freq = $0400; }\n"
+        "cycle(100) { v1.freq = A5 - 0.50Hz; v2.freq = C#4 + 1.25Hz; }\n"
         "+ cycle(1000) { v1.ctrl = $21; }\n"
         "+ milli(10) { v1.ctrl = $20; }\n";
     assert(script_parse_text(sc, rack, rel_txt, err, sizeof(err)));
