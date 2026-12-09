@@ -61,6 +61,10 @@ typedef struct {
     char save_filename[128];
     bool confirm_overwrite_open;
     char confirm_overwrite_path[768];
+    bool confirm_reload_open;
+    char confirm_reload_path[768];
+    int  edit_pid;
+    char edit_pending_path[768];
 
     /* Modal Rack Configuration & Memory Layout popup */
     bool          rack_dialog_open;

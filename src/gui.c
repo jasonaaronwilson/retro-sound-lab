@@ -9,6 +9,8 @@
 #include <math.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <errno.h>
 #include <unistd.h>
 
 #define WIN_W 1040
@@ -316,6 +318,163 @@ static void execute_save_dialog(GuiState *gui, CliContext *cli, bool force) {
     gui->save_dialog_open = false;
     gui->confirm_overwrite_open = false;
     gui->confirm_overwrite_path[0] = '\0';
+}
+
+static bool cmd_in_path(const char *bin) {
+    if (!bin || !bin[0]) return false;
+    if (strchr(bin, '/')) return access(bin, X_OK) == 0;
+    const char *path_env = getenv("PATH");
+    if (!path_env) return false;
+    char copy[2048];
+    snprintf(copy, sizeof(copy), "%s", path_env);
+    char *saveptr = NULL;
+    for (char *dir = strtok_r(copy, ":", &saveptr); dir; dir = strtok_r(NULL, ":", &saveptr)) {
+        char cand[1024];
+        snprintf(cand, sizeof(cand), "%s/%s", dir[0] ? dir : ".", bin);
+        if (access(cand, X_OK) == 0) return true;
+    }
+    return false;
+}
+
+static bool editor_is_gui(const char *ed) {
+    if (!ed || !ed[0]) return false;
+    if (strstr(ed, "-nw") || strstr(ed, "--no-window-system")) return false;
+    char first[256];
+    snprintf(first, sizeof(first), "%s", ed);
+    for (int i = 0; first[i]; i++) {
+        if (first[i] == ' ' || first[i] == '\t') { first[i] = '\0'; break; }
+    }
+    const char *base = strrchr(first, '/');
+    base = base ? (base + 1) : first;
+    static const char *const gui_eds[] = {
+        "emacs", "gvim", "gedit", "xed", "kate", "kwrite",
+        "mousepad", "leafpad", "pluma", "geany", "code", "codium",
+        "subl", "xdg-open", NULL
+    };
+    for (int i = 0; gui_eds[i]; i++) {
+        if (strcmp(base, gui_eds[i]) == 0) return true;
+    }
+    return false;
+}
+
+static const char *find_terminal_emulator(const char **out_flag1, const char **out_flag2) {
+    *out_flag1 = "-e";
+    *out_flag2 = NULL;
+    const char *term_env = getenv("TERMINAL");
+    if (term_env && term_env[0] && cmd_in_path(term_env)) return term_env;
+
+    static const struct { const char *bin; const char *f1; const char *f2; } terms[] = {
+        { "x-terminal-emulator", "-e", NULL },
+        { "gnome-terminal",      "--wait", "--" },
+        { "xfce4-terminal",      "--disable-server", "-x" },
+        { "konsole",             "-e", NULL },
+        { "mate-terminal",       "--disable-factory", "-x" },
+        { "kitty",               "-e", NULL },
+        { "alacritty",           "-e", NULL },
+        { "xterm",               "-e", NULL },
+    };
+    for (size_t i = 0; i < sizeof(terms) / sizeof(terms[0]); i++) {
+        if (cmd_in_path(terms[i].bin)) {
+            *out_flag1 = terms[i].f1;
+            *out_flag2 = terms[i].f2;
+            return terms[i].bin;
+        }
+    }
+    return NULL;
+}
+
+static void gui_edit_soundscript(GuiState *gui, CliContext *cli) {
+    if (gui->edit_pid > 0) {
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "Editor already open (PID %d)...", gui->edit_pid);
+        return;
+    }
+
+    char edit_path[768] = {0};
+    SDL_LockMutex(cli->lock);
+    if (!cli->script->script_text || !cli->script->script_text[0]) {
+        SDL_UnlockMutex(cli->lock);
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "No SoundScript loaded to edit.");
+        return;
+    }
+    if (cli->script->filename[0] && has_ext_ci(cli->script->filename, ".rslab")) {
+        snprintf(edit_path, sizeof(edit_path), "%s", cli->script->filename);
+    } else {
+        snprintf(edit_path, sizeof(edit_path), "/tmp/rslab_edit.rslab");
+        FILE *f = fopen(edit_path, "wb");
+        if (!f) {
+            SDL_UnlockMutex(cli->lock);
+            snprintf(gui->status_msg, sizeof(gui->status_msg), "Cannot write temp file '%s'", edit_path);
+            return;
+        }
+        fwrite(cli->script->script_text, 1, strlen(cli->script->script_text), f);
+        fclose(f);
+    }
+    SDL_UnlockMutex(cli->lock);
+
+    const char *ed = getenv("VISUAL");
+    if (!ed || !ed[0]) ed = getenv("EDITOR");
+    if (!ed || !ed[0]) ed = "nano";
+
+    bool is_gui = editor_is_gui(ed);
+    const char *tf1 = NULL, *tf2 = NULL;
+    const char *term = is_gui ? NULL : find_terminal_emulator(&tf1, &tf2);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "Failed to fork editor process");
+        return;
+    }
+    if (pid == 0) {
+        setsid();
+        setenv("RSL_ED_FILE", edit_path, 1);
+        char sh_cmd[1024];
+        snprintf(sh_cmd, sizeof(sh_cmd), "%s \"$RSL_ED_FILE\"", ed);
+        if (is_gui) {
+            execl("/bin/sh", "sh", "-c", sh_cmd, (char *)NULL);
+        } else if (term) {
+            if (tf2) {
+                execlp(term, term, tf1, tf2, "/bin/sh", "-c", sh_cmd, (char *)NULL);
+            } else {
+                execlp(term, term, tf1, "/bin/sh", "-c", sh_cmd, (char *)NULL);
+            }
+        } else if (isatty(STDIN_FILENO)) {
+            execl("/bin/sh", "sh", "-c", sh_cmd, (char *)NULL);
+        } else {
+            execlp("xdg-open", "xdg-open", edit_path, (char *)NULL);
+        }
+        _exit(127);
+    }
+
+    gui->edit_pid = (int)pid;
+    snprintf(gui->edit_pending_path, sizeof(gui->edit_pending_path), "%s", edit_path);
+    snprintf(gui->status_msg, sizeof(gui->status_msg), "Editing in %s%s...",
+             ed, (!is_gui && term) ? " (terminal)" : "");
+}
+
+static void gui_poll_editor(GuiState *gui) {
+    if (gui->edit_pid <= 0) return;
+    int status = 0;
+    pid_t res = waitpid((pid_t)gui->edit_pid, &status, WNOHANG);
+    if (res > 0 || (res < 0 && errno == ECHILD)) {
+        gui->edit_pid = 0;
+        snprintf(gui->confirm_reload_path, sizeof(gui->confirm_reload_path), "%s", gui->edit_pending_path);
+        gui->edit_pending_path[0] = '\0';
+        gui->confirm_reload_open = true;
+    }
+}
+
+static void execute_reload_after_edit(GuiState *gui, CliContext *cli) {
+    if (!gui->confirm_reload_path[0]) {
+        gui->confirm_reload_open = false;
+        return;
+    }
+    char cmd[820], reply[200];
+    snprintf(cmd, sizeof(cmd), "load %s", gui->confirm_reload_path);
+    cli_execute(cli, cmd, reply, sizeof(reply));
+    cmd_log_push(gui, reply);
+    snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", reply);
+    gui->confirm_reload_open = false;
+    gui->confirm_reload_path[0] = '\0';
 }
 
 bool gui_init(GuiState *gui) {
@@ -837,6 +996,36 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         return true;
     }
 
+    /* Modal Reload-After-Edit Confirmation dialog */
+    if (gui->confirm_reload_open) {
+        const int dx = 200, dy = 230, dw = 640, dh = 180;
+        if (ev->type == SDL_KEYDOWN) {
+            SDL_Keycode sym = ev->key.keysym.sym;
+            if (sym == SDLK_ESCAPE) {
+                gui->confirm_reload_open = false;
+                gui->confirm_reload_path[0] = '\0';
+            } else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+                execute_reload_after_edit(gui, cli);
+            }
+            return true;
+        }
+        if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
+            int mx = ev->button.x, my = ev->button.y;
+            if (!pt_in(mx, my, dx, dy, dw, dh) ||
+                pt_in(mx, my, dx + dw - 34, dy + 8, 24, 22) ||
+                pt_in(mx, my, dx + dw - 100, dy + dh - 38, 84, 26)) {
+                gui->confirm_reload_open = false;
+                gui->confirm_reload_path[0] = '\0';
+                return true;
+            }
+            if (pt_in(mx, my, dx + dw - 216, dy + dh - 38, 108, 26)) {
+                execute_reload_after_edit(gui, cli);
+                return true;
+            }
+        }
+        return true;
+    }
+
     /* Modal save / export dialog */
     if (gui->save_dialog_open) {
         const int dx = 180, dy = 180, dw = 680, dh = 230;
@@ -1319,6 +1508,11 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                     gui->reg_dialog_open = true;
                     return true;
                 }
+                /* Small Edit button in SoundScript header bar */
+                if (pt_in(mx, my, 956, 232, 60, 18)) {
+                    gui_edit_soundscript(gui, cli);
+                    return true;
+                }
                 /* Click on a SoundScript line to move main scrubber & inspect registers */
                 if (pt_in(mx, my, 22, 254, 996, 376)) {
                     int row = (my - 258) / 14;
@@ -1528,6 +1722,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
 }
 
 void gui_render(GuiState *gui, CliContext *cli) {
+    gui_poll_editor(gui);
     gui_tick_sequencer(gui, cli);
     gui_sync_analysis_listings(gui, cli);
 
@@ -1925,6 +2120,11 @@ void gui_render(GuiState *gui, CliContext *cli) {
                  show_scr ? "SOUNDSCRIPT (.rslab)" : "6502 DISASSEMBLY (2-PASS PROFILED)",
                  lst->count > 0 ? cur_scr + 1 : 0, lst->count);
         draw_text(r, 24, 236, hdr, ac, 1);
+        if (show_scr) {
+            fill_rect(r, 956, 232, 60, 18, C_ACCENT);
+            draw_rect(r, 956, 232, 60, 18, C_CYAN);
+            draw_text(r, 970, 237, "EDIT", C_TEXT, 1);
+        }
         fill_rect(r, 22, 254, 996, ph - 32, C_BG);
         for (int row = 0; row < vis_rows; row++) {
             int idx = cur_scr + row;
@@ -2596,6 +2796,35 @@ void gui_render(GuiState *gui, CliContext *cli) {
         fill_rect(r, dx + dw - 216, dy + dh - 38, 108, 26, (Color){140, 45, 45, 255});
         draw_rect(r, dx + dw - 216, dy + dh - 38, 108, 26, C_AMBER);
         draw_text(r, dx + dw - 198, dy + dh - 29, "OVERWRITE", C_TEXT, 1);
+
+        fill_rect(r, dx + dw - 100, dy + dh - 38, 84, 26, C_ACCENT);
+        draw_rect(r, dx + dw - 100, dy + dh - 38, 84, 26, C_BORDER);
+        draw_text(r, dx + dw - 82, dy + dh - 29, "CANCEL", C_TEXT, 1);
+    }
+
+    /* 13b. Modal Reload-After-Edit Confirmation Dialog */
+    if (gui->confirm_reload_open) {
+        const int dx = 200, dy = 230, dw = 640, dh = 180;
+        fill_rect(r, dx, dy, dw, dh, (Color){28, 22, 42, 255});
+        draw_rect(r, dx, dy, dw, dh, C_AMBER);
+        fill_rect(r, dx, dy, dw, 36, C_PANEL);
+        draw_rect(r, dx, dy, dw, 36, C_BORDER);
+        draw_text(r, dx + 14, dy + 14, "RELOAD EDITED SOUNDSCRIPT?", C_CYAN, 1);
+
+        fill_rect(r, dx + dw - 34, dy + 8, 24, 22, C_ACCENT);
+        draw_rect(r, dx + dw - 34, dy + 8, 24, 22, C_BORDER);
+        draw_text(r, dx + dw - 26, dy + 15, "X", C_TEXT, 1);
+
+        char msg[128];
+        const char *bn = strrchr(gui->confirm_reload_path, '/');
+        snprintf(msg, sizeof(msg), "Editor finished: %.48s", bn ? (bn + 1) : gui->confirm_reload_path);
+        draw_text(r, dx + 20, dy + 52, msg, C_TEXT, 1);
+        draw_text(r, dx + 20, dy + 76, "Reload edited .rslab? (Does not generate a new .sid file)", C_TEXT, 1);
+        draw_text(r, dx + 20, dy + 100, "NOTE: Reloading clears the 6502 disassembly & .sid header view.", C_AMBER, 1);
+
+        fill_rect(r, dx + dw - 216, dy + dh - 38, 108, 26, (Color){24, 95, 55, 255});
+        draw_rect(r, dx + dw - 216, dy + dh - 38, 108, 26, C_GREEN);
+        draw_text(r, dx + dw - 186, dy + dh - 29, "RELOAD", C_TEXT, 1);
 
         fill_rect(r, dx + dw - 100, dy + dh - 38, 84, 26, C_ACCENT);
         draw_rect(r, dx + dw - 100, dy + dh - 38, 84, 26, C_BORDER);

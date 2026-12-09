@@ -176,9 +176,12 @@ static void test_examples_and_cycle_script(void) {
     }
     fclose(bf);
     rack_init(rack, 44100.0);
+    uint32_t prev_gen = sc->doc_gen;
     script_init(sc);
+    assert(sc->doc_gen > prev_gen);
     assert(script_load_file(sc, rack, big_path, err, sizeof(err)));
     assert(sc->loaded && sc->num_blocks == 9000);
+    assert(sc->doc_gen > prev_gen + 1);
     remove(big_path);
 
     script_init(sc);

@@ -7,12 +7,14 @@
 #include <math.h>
 
 void script_init(SoundScript *sc) {
+    uint32_t next_gen = sc->doc_gen + 1;
     free(sc->sid_raw);
     free(sc->sid_stats);
     free(sc->script_text);
     free(sc->sid_header_report);
     free(sc->blocks);
     memset(sc, 0, sizeof(*sc));
+    sc->doc_gen = next_gen;
     sc->bpm = 120.0;
     sc->clock_hz = 985248.0;
 }
