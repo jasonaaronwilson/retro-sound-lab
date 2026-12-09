@@ -609,6 +609,36 @@ static void gui_bake_sequencer(GuiState *gui, CliContext *cli) {
              ok ? "Baked 16-step pattern to SoundScript!" : "Bake error: %s", err);
 }
 
+static void gui_draw_sid_reg_map(SDL_Renderer *r, int x, int y, const uint8_t regs[SID_NUM_REGS]) {
+    static const char *reg_names[SID_NUM_REGS] = {
+        "V1FL","V1FH","V1PL","V1PH","V1CR","V1AD","V1SR",
+        "V2FL","V2FH","V2PL","V2PH","V2CR","V2AD","V2SR",
+        "V3FL","V3FH","V3PL","V3PH","V3CR","V3AD","V3SR",
+        "FCUTL","FCUTH","FRESV","MODVL",
+        "POTX","POTY","OSC3","ENV3",
+        "V1PAN","V2PAN","V3PAN","STERO"
+    };
+    for (int i = 0; i < SID_NUM_REGS; i++) {
+        int col = i % 11;
+        int row = i / 11;
+        int rx = x + col * 90;
+        int ry = y + row * 32;
+        uint8_t val = regs[i];
+
+        Color bg = (val != 0) ? (Color){36, 48, 86, 255} : C_BG;
+        Color vc = (val != 0) ? C_GREEN : C_DIM;
+        if (i >= 29) vc = C_CYAN;
+        fill_rect(r, rx, ry, 84, 26, bg);
+        draw_rect(r, rx, ry, 84, 26, C_BORDER);
+
+        char top[16], bot[16];
+        snprintf(top, sizeof(top), "%02X:%s", i, reg_names[i]);
+        snprintf(bot, sizeof(bot), "$%02X", val);
+        draw_text(r, rx + 4, ry + 3, top, C_DIM, 1);
+        draw_text(r, rx + 4, ry + 14, bot, vc, 1);
+    }
+}
+
 static void gui_draw_code_line(SDL_Renderer *r, int x, int y, const char *ln, bool is_script) {
     Color tc = C_TEXT;
     if (is_script) {
@@ -688,6 +718,27 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 pt_in(mx, my, dx + dw - 34, dy + 8, 24, 22) ||
                 pt_in(mx, my, dx + dw - 100, dy + dh - 36, 84, 24)) {
                 gui->dis_dialog_open = false;
+            }
+        }
+        return true;
+    }
+
+    /* Modal Register Inspector (SID+ map) dialog */
+    if (gui->reg_dialog_open) {
+        const int dx = 16, dy = 230, dw = 1008, dh = 200;
+        if (ev->type == SDL_KEYDOWN) {
+            SDL_Keycode sym = ev->key.keysym.sym;
+            if (sym == SDLK_ESCAPE || sym == SDLK_RETURN) {
+                gui->reg_dialog_open = false;
+            }
+            return true;
+        }
+        if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
+            int mx = ev->button.x, my = ev->button.y;
+            if (!pt_in(mx, my, dx, dy, dw, dh) ||
+                pt_in(mx, my, dx + dw - 34, dy + 8, 24, 22) ||
+                pt_in(mx, my, dx + dw - 100, dy + dh - 36, 84, 24)) {
+                gui->reg_dialog_open = false;
             }
         }
         return true;
@@ -1255,6 +1306,17 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                     SDL_UnlockMutex(cli->lock);
                     if (gui->inspect_chip + 1 < nc) gui->inspect_chip++;
                     gui_eval_rslab_at_time(gui, cli, gui->inspect_time_sec);
+                    return true;
+                }
+                /* Click anywhere else inside Register Inspector box -> open SID+ map popup */
+                if (pt_in(mx, my, 520, 76, 504, 142)) {
+                    if (!gui->inspect_valid) {
+                        SDL_LockMutex(cli->lock);
+                        double t = cli->script->elapsed_sec;
+                        SDL_UnlockMutex(cli->lock);
+                        gui_eval_rslab_at_time(gui, cli, t);
+                    }
+                    gui->reg_dialog_open = true;
                     return true;
                 }
                 /* Click on a SoundScript line to move main scrubber & inspect registers */
@@ -2206,33 +2268,11 @@ void gui_render(GuiState *gui, CliContext *cli) {
                  view_chip, chip_route_name(snap.chips[view_chip].route));
         draw_text(r, 24, 514, rtitle, C_DIM, 1);
 
-        static const char *reg_names[SID_NUM_REGS] = {
-            "V1FL","V1FH","V1PL","V1PH","V1CR","V1AD","V1SR",
-            "V2FL","V2FH","V2PL","V2PH","V2CR","V2AD","V2SR",
-            "V3FL","V3FH","V3PL","V3PH","V3CR","V3AD","V3SR",
-            "FCUTL","FCUTH","FRESV","MODVL",
-            "POTX","POTY","OSC3","ENV3",
-            "V1PAN","V2PAN","V3PAN","STERO"
-        };
+        uint8_t live_regs[SID_NUM_REGS];
         for (int i = 0; i < SID_NUM_REGS; i++) {
-            int col = i % 11;
-            int row = i / 11;
-            int rx = 24 + col * 90;
-            int ry = 534 + row * 32;
-            uint8_t val = sid_peek(&snap.chips[view_chip].sid, (uint16_t)(SID_BASE_ADDR + i));
-
-            Color bg = (val != 0) ? (Color){36, 48, 86, 255} : C_BG;
-            Color vc = (val != 0) ? C_GREEN : C_DIM;
-            if (i >= 29) vc = C_CYAN;
-            fill_rect(r, rx, ry, 84, 26, bg);
-            draw_rect(r, rx, ry, 84, 26, C_BORDER);
-
-            char top[16], bot[16];
-            snprintf(top, sizeof(top), "%02X:%s", i, reg_names[i]);
-            snprintf(bot, sizeof(bot), "$%02X", val);
-            draw_text(r, rx + 4, ry + 3, top, C_DIM, 1);
-            draw_text(r, rx + 4, ry + 14, bot, vc, 1);
+            live_regs[i] = sid_peek(&snap.chips[view_chip].sid, (uint16_t)(SID_BASE_ADDR + i));
         }
+        gui_draw_sid_reg_map(r, 24, 534, live_regs);
     } else {
         const YmChip *ym = &snap.chips[view_chip].ym;
         char rtitle[96];
@@ -2624,6 +2664,34 @@ void gui_render(GuiState *gui, CliContext *cli) {
                 p = nl + 1;
             }
             free(rep_copy);
+        }
+
+        fill_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_ACCENT);
+        draw_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_BORDER);
+        draw_text(r, dx + dw - 78, dy + dh - 28, "CLOSE", C_TEXT, 1);
+    }
+
+    /* 15. Modal Register Inspector (SID+ Map) Dialog */
+    if (gui->reg_dialog_open) {
+        const int dx = 16, dy = 230, dw = 1008, dh = 200;
+        fill_rect(r, dx, dy, dw, dh, (Color){22, 24, 46, 255});
+        draw_rect(r, dx, dy, dw, dh, C_CYAN);
+        fill_rect(r, dx, dy, dw, 36, C_PANEL);
+        draw_rect(r, dx, dy, dw, 36, C_BORDER);
+
+        char rhdr[96];
+        snprintf(rhdr, sizeof(rhdr), "SID+ REGISTER MAP (Chip %d)  at t = %.3fs  [$D400-$D420]",
+                 gui->inspect_chip, gui->inspect_time_sec);
+        draw_text(r, dx + 14, dy + 14, rhdr, C_CYAN, 1);
+
+        fill_rect(r, dx + dw - 34, dy + 8, 24, 22, C_ACCENT);
+        draw_rect(r, dx + dw - 34, dy + 8, 24, 22, C_BORDER);
+        draw_text(r, dx + dw - 26, dy + 15, "X", C_TEXT, 1);
+
+        if (gui->inspect_valid && gui->inspect_chip_type == CHIP_SID) {
+            gui_draw_sid_reg_map(r, dx + 8, dy + 50, gui->inspect_regs);
+        } else {
+            draw_text(r, dx + 24, dy + 72, "Non-SID chip or no script loaded.", C_DIM, 1);
         }
 
         fill_rect(r, dx + dw - 100, dy + dh - 36, 84, 24, C_ACCENT);
