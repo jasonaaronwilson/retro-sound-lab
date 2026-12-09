@@ -151,6 +151,21 @@ static void test_examples_and_cycle_script(void) {
     assert(rack->chips[0].sid.regs[1] == 0x04);
     assert(rack->chips[0].sid.regs[4] == 0x21);
 
+    rack_init(rack, 44100.0);
+    script_init(sc);
+    const char *rel_txt =
+        "chip = SID;\n"
+        "clock_hz = 1000000;\n"
+        "cycle(100) { v1.freq = $0400; }\n"
+        "+ cycle(1000) { v1.ctrl = $21; }\n"
+        "+ milli(10) { v1.ctrl = $20; }\n";
+    assert(script_parse_text(sc, rack, rel_txt, err, sizeof(err)));
+    assert(sc->num_blocks == 3);
+    assert(fabs(sc->blocks[0].trig_cycles - 100.0) < 1e-9);
+    assert(fabs(sc->blocks[1].trig_cycles - 1100.0) < 1e-9);
+    assert(fabs(sc->blocks[2].trig_cycles - 1100.0) < 1e-9);
+    assert(fabs(sc->blocks[2].trig_milli - 10.0) < 1e-9);
+
     script_init(sc);
     free(sc);
     free(rack);

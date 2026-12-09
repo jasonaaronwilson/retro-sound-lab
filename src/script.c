@@ -660,8 +660,14 @@ static bool parse_time_expr(const char **pp, double *out_beats, double *out_mill
 bool script_parse_text(SoundScript *sc, SoundRack *rack, const char *text, char *err_buf, int err_len) {
     const char *p = text;
     while (*(p = skip_ws_and_comments(p))) {
+        bool is_relative = false;
+        if (*p == '+') {
+            is_relative = true;
+            p = skip_ws_and_comments(p + 1);
+        }
+
         bool is_every = false;
-        if (strncasecmp(p, "every", 5) == 0 && isspace((unsigned char)p[5])) {
+        if (!is_relative && strncasecmp(p, "every", 5) == 0 && isspace((unsigned char)p[5])) {
             is_every = true;
             p = skip_ws_and_comments(p + 5);
         }
@@ -670,9 +676,21 @@ bool script_parse_text(SoundScript *sc, SoundRack *rack, const char *text, char 
         bool is_milli = (strncasecmp(p, "milli", 5) == 0 && (p[5] == '(' || isspace((unsigned char)p[5])));
         bool is_cycle = (strncasecmp(p, "cycle", 5) == 0 && (p[5] == '(' || isspace((unsigned char)p[5])));
 
+        if (is_relative && !is_beat && !is_milli && !is_cycle) {
+            snprintf(err_buf, err_len, "Expected 'beat(...)', 'milli(...)', or 'cycle(...)' after '+'");
+            return false;
+        }
+
         if (is_beat || is_milli || is_cycle) {
             double trig_b = 0.0, trig_m = 0.0, trig_c = 0.0;
             if (!parse_time_expr(&p, &trig_b, &trig_m, &trig_c, err_buf, err_len)) return false;
+
+            if (is_relative && sc->num_blocks > 0) {
+                const ScriptBlock *prev = &sc->blocks[sc->num_blocks - 1];
+                trig_b += prev->trig_beats;
+                trig_m += prev->trig_milli;
+                trig_c += prev->trig_cycles;
+            }
 
             if (sc->num_blocks >= sc->cap_blocks) {
                 int ncap = sc->cap_blocks ? sc->cap_blocks * 2 : 256;
