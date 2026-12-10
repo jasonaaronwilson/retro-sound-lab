@@ -143,13 +143,13 @@ static bool parse_atom_value(const char *s, BitfieldId field, uint32_t *out, dou
     char *end = NULL;
     if (field == BF_FREQ_HZ || field == BF_VIB_RATE || field == BF_VIB_DEPTH || field == BF_VIB_DELAY ||
         field == BF_LFO_RATE || field == BF_LFO_DEPTH ||
-        field == BF_GLOBAL_LFO_RATE || field == BF_GLOBAL_LFO_DEPTH) {
+        field == BF_GLOBAL_LFO_RATE || field == BF_GLOBAL_LFO_DEPTH || field == BF_TRANS_MS) {
         double fval = strtod(s, &end);
         bool ok_unit = (*end == '\0');
         if (!ok_unit && (field == BF_FREQ_HZ || field == BF_VIB_RATE ||
                          field == BF_LFO_RATE || field == BF_GLOBAL_LFO_RATE) &&
             strcasecmp(end, "hz") == 0) ok_unit = true;
-        if (!ok_unit && field == BF_VIB_DELAY && strcasecmp(end, "ms") == 0) ok_unit = true;
+        if (!ok_unit && (field == BF_VIB_DELAY || field == BF_TRANS_MS) && strcasecmp(end, "ms") == 0) ok_unit = true;
         if (end != s && ok_unit) {
             *out_hz = fval;
             *out_is_hz = true;
@@ -256,6 +256,8 @@ static bool lookup_bitfield(const char *name, BitfieldId *out_id, int *out_voice
             if (strcasecmp(sub, "virt_lfo_target") == 0) { *out_id = BF_LFO_TARGET; return true; }
             if (strcasecmp(sub, "virt_lfo_rate") == 0) { *out_id = BF_LFO_RATE; return true; }
             if (strcasecmp(sub, "virt_lfo_depth") == 0) { *out_id = BF_LFO_DEPTH; return true; }
+            if (strcasecmp(sub, "virt_transient_wave") == 0) { *out_id = BF_TRANS_WAVE; return true; }
+            if (strcasecmp(sub, "virt_transient_ms") == 0) { *out_id = BF_TRANS_MS; return true; }
             if (strcasecmp(sub, "algo") == 0) { *out_id = BF_ALGO; return true; }
             if (strcasecmp(sub, "fb") == 0 || strcasecmp(sub, "feedback") == 0) { *out_id = BF_FEEDBACK; return true; }
             return false;
@@ -874,12 +876,25 @@ static void script_apply_assign_ex(RslabScript *sc, SoundRack *rack, const Scrip
     if (sc && a->voice >= 0 && a->voice < 24) {
         ScriptVoiceVib *vb = &sc->vib[a->voice];
         ScriptVoiceLfo *lf = &sc->lfo[a->voice];
+        ScriptVoiceTransient *tr = &sc->trans[a->voice];
         if (a->field == BF_FREQ || a->field == BF_FREQ_HZ) {
             if (a->is_hz) {
                 vb->base_hz = a->fvalue;
             } else {
                 vb->base_hz = ((double)a->value * SID_CLOCK_PAL) / 16777216.0;
             }
+        } else if (a->field == BF_WAVE) {
+            tr->main_wave = (uint8_t)((a->value & 0x0F) << 4);
+        } else if (a->field == BF_CTRL) {
+            tr->main_wave = (uint8_t)(a->value & 0xF0);
+        } else if (a->field == BF_TRI) {
+            if (a->value) tr->main_wave |= SID_CTRL_TRI; else tr->main_wave &= ~SID_CTRL_TRI;
+        } else if (a->field == BF_SAW) {
+            if (a->value) tr->main_wave |= SID_CTRL_SAW; else tr->main_wave &= ~SID_CTRL_SAW;
+        } else if (a->field == BF_PULSE) {
+            if (a->value) tr->main_wave |= SID_CTRL_PULSE; else tr->main_wave &= ~SID_CTRL_PULSE;
+        } else if (a->field == BF_NOISE) {
+            if (a->value) tr->main_wave |= SID_CTRL_NOISE; else tr->main_wave &= ~SID_CTRL_NOISE;
         } else if (a->field == BF_PW) {
             lf->base_pw = (uint16_t)(a->value & 0xFFF);
             lf->has_base_pw = true;
@@ -890,6 +905,25 @@ static void script_apply_assign_ex(RslabScript *sc, SoundRack *rack, const Scrip
             bool on = (a->value != 0);
             if (on && !vb->gate_on) vb->gate_time = 0.0;
             vb->gate_on = on;
+            if (on && tr->trans_wave != 0) {
+                tr->active = true;
+                tr->elapsed_ms = 0.0;
+                rack_set_voice_wave(rack, a->voice, tr->trans_wave);
+            } else if (!on && tr->active) {
+                tr->active = false;
+                if (tr->main_wave) rack_set_voice_wave(rack, a->voice, tr->main_wave);
+            }
+            tr->gate_on = on;
+        } else if (a->field == BF_TRANS_WAVE) {
+            tr->trans_wave = (uint8_t)((a->value & 0x0F) << 4);
+            if (tr->trans_wave == 0 && tr->active) {
+                tr->active = false;
+                if (tr->main_wave) rack_set_voice_wave(rack, a->voice, tr->main_wave);
+            }
+            return;
+        } else if (a->field == BF_TRANS_MS) {
+            tr->trans_ms = a->fvalue < 0.0 ? 0.0 : (a->fvalue > 500.0 ? 500.0 : a->fvalue);
+            return;
         } else if (a->field == BF_VIB_RATE) {
             vb->vib_rate = a->fvalue < 0.0 ? 0.0 : (a->fvalue > 50.0 ? 50.0 : a->fvalue);
             return;
@@ -1006,6 +1040,15 @@ void script_tick(RslabScript *sc, SoundRack *rack, double dt) {
                 rack_set_voice_freq_hz(rack, v, mod_hz);
             }
         }
+        ScriptVoiceTransient *tr = &sc->trans[v];
+        if (tr->active) {
+            tr->elapsed_ms += dt * 1000.0;
+            double dur = (tr->trans_ms > 0.0) ? tr->trans_ms : 6.0;
+            if (tr->elapsed_ms >= dur) {
+                tr->active = false;
+                rack_set_voice_wave(rack, v, tr->main_wave ? tr->main_wave : SID_CTRL_PULSE);
+            }
+        }
     }
 
     ScriptGlobalLfo *glf = &sc->global_lfo;
@@ -1078,6 +1121,7 @@ void script_seek(RslabScript *sc, SoundRack *rack, double target_sec) {
     memset(sc->vib, 0, sizeof(sc->vib));
     memset(sc->lfo, 0, sizeof(sc->lfo));
     memset(&sc->global_lfo, 0, sizeof(sc->global_lfo));
+    memset(sc->trans, 0, sizeof(sc->trans));
     for (int i = 0; i < sc->setup_count; i++) {
         script_apply_assign_ex(sc, rack, &sc->setup[i]);
     }
@@ -1246,6 +1290,9 @@ static void write_assign_rslab(FILE *f, const ScriptAssign *a) {
                                        v == LFO_PW ? "PW" : (v == LFO_PAN ? "PAN" : (v == LFO_FREQ ? "FREQ" : "OFF"))); break;
         case BF_LFO_RATE:      fprintf(f, "v%d.virt_lfo_rate = %.2f;", vn, a->fvalue); break;
         case BF_LFO_DEPTH:     fprintf(f, "v%d.virt_lfo_depth = %.2f;", vn, a->fvalue); break;
+        case BF_TRANS_WAVE:    fprintf(f, "v%d.virt_transient_wave = %s;", vn,
+                                       v == 8 ? "NOISE" : (v == 4 ? "PULSE" : (v == 2 ? "SAW" : (v == 1 ? "TRI" : "OFF")))); break;
+        case BF_TRANS_MS:      fprintf(f, "v%d.virt_transient_ms = %.1f;", vn, a->fvalue); break;
         case BF_GLOBAL_LFO_TARGET: fprintf(f, "virt_lfo_target = %s;",
                                            v == LFO_CUTOFF ? "CUTOFF" : (v == LFO_VOL ? "VOL" : "OFF")); break;
         case BF_GLOBAL_LFO_RATE:   fprintf(f, "virt_lfo_rate = %.2f;", a->fvalue); break;

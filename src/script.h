@@ -61,6 +61,9 @@ typedef enum {
     BF_GLOBAL_LFO_TARGET,
     BF_GLOBAL_LFO_RATE,
     BF_GLOBAL_LFO_DEPTH,
+    /* Per-voice sub-frame attack transient */
+    BF_TRANS_WAVE,
+    BF_TRANS_MS,
     /* YM2612 / YM2608 FM extras */
     BF_ALGO,
     BF_FEEDBACK,
@@ -134,6 +137,15 @@ typedef struct {
 } ScriptBlock;
 
 typedef struct {
+    uint8_t main_wave;       /* main waveform bits (e.g. SID_CTRL_PULSE) */
+    uint8_t trans_wave;      /* transient waveform bits (0 = off) */
+    double  trans_ms;        /* duration in ms (default 6.0 if trans_wave != 0) */
+    double  elapsed_ms;      /* time since gate = ON */
+    bool    active;          /* true while transient waveform is currently engaged */
+    bool    gate_on;
+} ScriptVoiceTransient;
+
+typedef struct {
     bool        loaded;
     bool        running;
     double      bpm;
@@ -167,6 +179,7 @@ typedef struct {
     ScriptVoiceVib vib[24];
     ScriptVoiceLfo lfo[24];
     ScriptGlobalLfo global_lfo;
+    ScriptVoiceTransient trans[24];
 } RslabScript;
 
 void script_init(RslabScript *sc);

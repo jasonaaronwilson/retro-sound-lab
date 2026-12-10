@@ -1,0 +1,100 @@
+// Sub-Frame Attack Transient (virt_transient_*) Demo
+// Demonstrates 6502-compatible wavetable attack transients:
+//   v1: Plucked Pulse Lead with 5ms NOISE pick transient + delayed vibrato
+//   v2: Sub-Bass Triangle with 12ms SAW punch transient
+//   v3: Arpeggio Pulse with 8ms NOISE transient
+
+chip = SID;
+
+bpm = 116;
+loop_beats = 16;
+vol = 12;
+stereo = STEREO_ON;
+
+// v1: Plucked Lead (5ms NOISE transient -> PULSE body)
+v1.wave = PULSE; v1.pw = $0700; v1.pan = PAN_CENTER;
+v1.attack = ATK_INSTANT; v1.decay = DEC_MED; v1.sustain = 10; v1.release = REL_FAST;
+v1.virt_transient_wave = NOISE; v1.virt_transient_ms = 5;
+v1.virt_vib_rate = 5.5; v1.virt_vib_depth = 16; v1.virt_vib_delay = 140;
+
+// v2: Punchy Bass (12ms SAW bite -> TRI sub body)
+v2.wave = TRI; v2.pan = PAN_CENTER;
+v2.attack = ATK_INSTANT; v2.decay = DEC_FAST; v2.sustain = 11; v2.release = REL_FAST;
+v2.virt_transient_wave = SAW; v2.virt_transient_ms = 12;
+
+// v3: Crisp Pluck Arp (8ms NOISE transient -> narrow PULSE)
+v3.wave = PULSE; v3.pw = $0400; v3.pan = PAN_RIGHT;
+v3.attack = ATK_INSTANT; v3.decay = DEC_FAST; v3.sustain = 4; v3.release = REL_FAST;
+v3.virt_transient_wave = NOISE; v3.virt_transient_ms = 8;
+
+// Bar 1: Em
+beat(0)     { v1.freq = E4; v1.gate = ON; v2.freq = E2; v2.gate = ON; v3.freq = E4; v3.gate = ON; }
+beat(0.45)  { v2.gate = OFF; v3.gate = OFF; }
+beat(0.5)   { v2.freq = E2; v2.gate = ON; v3.freq = G4; v3.gate = ON; }
+beat(0.95)  { v2.gate = OFF; v3.gate = OFF; }
+beat(1)     { v2.freq = E3; v2.gate = ON; v3.freq = B4; v3.gate = ON; }
+beat(1.45)  { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }
+beat(1.5)   { v1.freq = G4; v1.gate = ON; v2.freq = E2; v2.gate = ON; v3.freq = G4; v3.gate = ON; }
+beat(1.95)  { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }
+beat(2)     { v1.freq = B4; v1.gate = ON; v2.freq = E2; v2.gate = ON; v3.freq = E5; v3.gate = ON; }
+beat(2.45)  { v2.gate = OFF; v3.gate = OFF; }
+beat(2.5)   { v2.freq = E2; v2.gate = ON; v3.freq = B4; v3.gate = ON; }
+beat(2.95)  { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }
+beat(3)     { v1.freq = A4; v1.gate = ON; v2.freq = D2; v2.gate = ON; v3.freq = G4; v3.gate = ON; }
+beat(3.45)  { v2.gate = OFF; v3.gate = OFF; }
+beat(3.5)   { v2.freq = D2; v2.gate = ON; v3.freq = B4; v3.gate = ON; }
+beat(3.95)  { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }
+
+// Bar 2: C
+beat(4)     { v1.freq = G4; v1.gate = ON; v2.freq = C2; v2.gate = ON; v3.freq = C4; v3.gate = ON; }
+beat(4.45)  { v2.gate = OFF; v3.gate = OFF; }
+beat(4.5)   { v2.freq = C2; v2.gate = ON; v3.freq = E4; v3.gate = ON; }
+beat(4.95)  { v2.gate = OFF; v3.gate = OFF; }
+beat(5)     { v2.freq = C3; v2.gate = ON; v3.freq = G4; v3.gate = ON; }
+beat(5.45)  { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }
+beat(5.5)   { v1.freq = E4; v1.gate = ON; v2.freq = C2; v2.gate = ON; v3.freq = E4; v3.gate = ON; }
+beat(5.95)  { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }
+beat(6)     { v1.freq = G4; v1.gate = ON; v2.freq = C2; v2.gate = ON; v3.freq = C5; v3.gate = ON; }
+beat(6.45)  { v2.gate = OFF; v3.gate = OFF; }
+beat(6.5)   { v2.freq = C2; v2.gate = ON; v3.freq = G4; v3.gate = ON; }
+beat(6.95)  { v2.gate = OFF; v3.gate = OFF; }
+beat(7)     { v2.freq = C3; v2.gate = ON; v3.freq = E4; v3.gate = ON; }
+beat(7.45)  { v2.gate = OFF; v3.gate = OFF; }
+beat(7.5)   { v2.freq = C2; v2.gate = ON; v3.freq = G4; v3.gate = ON; }
+beat(7.95)  { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }
+
+// Bar 3: D
+beat(8)     { v1.freq = A4; v1.gate = ON; v2.freq = D2; v2.gate = ON; v3.freq = D4; v3.gate = ON; }
+beat(8.45)  { v2.gate = OFF; v3.gate = OFF; }
+beat(8.5)   { v2.freq = D2; v2.gate = ON; v3.freq = F#4; v3.gate = ON; }
+beat(8.95)  { v2.gate = OFF; v3.gate = OFF; }
+beat(9)     { v2.freq = D3; v2.gate = ON; v3.freq = A4; v3.gate = ON; }
+beat(9.45)  { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }
+beat(9.5)   { v1.freq = B4; v1.gate = ON; v2.freq = D2; v2.gate = ON; v3.freq = F#4; v3.gate = ON; }
+beat(9.95)  { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }
+beat(10)    { v1.freq = D5; v1.gate = ON; v2.freq = D2; v2.gate = ON; v3.freq = D5; v3.gate = ON; }
+beat(10.45) { v2.gate = OFF; v3.gate = OFF; }
+beat(10.5)  { v2.freq = D2; v2.gate = ON; v3.freq = A4; v3.gate = ON; }
+beat(10.95) { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }
+beat(11)    { v1.freq = B4; v1.gate = ON; v2.freq = D3; v2.gate = ON; v3.freq = F#4; v3.gate = ON; }
+beat(11.45) { v2.gate = OFF; v3.gate = OFF; }
+beat(11.5)  { v2.freq = D2; v2.gate = ON; v3.freq = A4; v3.gate = ON; }
+beat(11.95) { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }
+
+// Bar 4: Em -> B7
+beat(12)    { v1.freq = E5; v1.gate = ON; v2.freq = E2; v2.gate = ON; v3.freq = E4; v3.gate = ON; }
+beat(12.45) { v2.gate = OFF; v3.gate = OFF; }
+beat(12.5)  { v2.freq = E2; v2.gate = ON; v3.freq = G4; v3.gate = ON; }
+beat(12.95) { v2.gate = OFF; v3.gate = OFF; }
+beat(13)    { v2.freq = E3; v2.gate = ON; v3.freq = B4; v3.gate = ON; }
+beat(13.45) { v2.gate = OFF; v3.gate = OFF; }
+beat(13.5)  { v2.freq = E2; v2.gate = ON; v3.freq = G4; v3.gate = ON; }
+beat(13.95) { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }
+beat(14)    { v1.freq = D#5; v1.gate = ON; v2.freq = B1; v2.gate = ON; v3.freq = F#4; v3.gate = ON; }
+beat(14.45) { v2.gate = OFF; v3.gate = OFF; }
+beat(14.5)  { v2.freq = B1; v2.gate = ON; v3.freq = B4; v3.gate = ON; }
+beat(14.95) { v2.gate = OFF; v3.gate = OFF; }
+beat(15)    { v2.freq = B2; v2.gate = ON; v3.freq = D#5; v3.gate = ON; }
+beat(15.45) { v2.gate = OFF; v3.gate = OFF; }
+beat(15.5)  { v2.freq = B1; v2.gate = ON; v3.freq = B4; v3.gate = ON; }
+beat(15.95) { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }
