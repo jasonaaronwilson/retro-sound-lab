@@ -22,6 +22,15 @@
 
 /* Retro C64-inspired palette */
 typedef struct { uint8_t r, g, b, a; } Color;
+
+typedef struct ScoreNote {
+    double  start_sec;
+    double  end_sec;
+    uint8_t voice;
+    uint8_t midi;
+    uint8_t wave;
+    uint8_t pan;
+} ScoreNote;
 static const Color C_BG       = { 18,  20,  38, 255};
 static const Color C_PANEL    = { 28,  32,  58, 255};
 static const Color C_BORDER   = { 68,  76, 132, 255};
@@ -484,7 +493,8 @@ bool gui_init(GuiState *gui) {
     gui->voice_bank = 0;
     gui->analysis_sample_frames = sidfile_use_sample_frames();
     gui->analysis_window = 256;
-    gui->analysis_show_script = true;
+    gui->analysis_view = 0;
+    gui->score_window_sec = 8.0;
     gui->scr_selected_line = -1;
     gui->seq_bpm = 120;
     for (int s = 0; s < 16; s++) {
@@ -523,6 +533,9 @@ bool gui_init(GuiState *gui) {
 void gui_destroy(GuiState *gui) {
     cpu6502_disasm_free(&gui->dis_listing);
     cpu6502_disasm_free(&gui->scr_listing);
+    free(gui->score_notes);
+    gui->score_notes = NULL;
+    gui->score_count = 0;
     SDL_StopTextInput();
     if (gui->renderer) SDL_DestroyRenderer(gui->renderer);
     if (gui->window) SDL_DestroyWindow(gui->window);
@@ -585,7 +598,116 @@ static const char *SEQ_NOTES[12] = {
     "C3","D3","E3","G3","A3","C4","D4","E4","G4","A4","C5","D5"
 };
 
+static void gui_build_score_notes(GuiState *gui, CliContext *cli) {
+    free(gui->score_notes);
+    gui->score_notes = NULL;
+    gui->score_count = 0;
+    gui->score_voices = 0;
+
+    SoundRack *sim = (SoundRack *)calloc(1, sizeof(SoundRack));
+    RslabScript *sim_sc = (RslabScript *)malloc(sizeof(RslabScript));
+    if (!sim || !sim_sc) {
+        free(sim); free(sim_sc);
+        return;
+    }
+
+    SDL_LockMutex(cli->lock);
+    *sim = *cli->rack;
+    bool ok = cli->script->loaded && script_clone(sim_sc, cli->script);
+    SDL_UnlockMutex(cli->lock);
+
+    if (!ok) {
+        free(sim); free(sim_sc);
+        return;
+    }
+
+    script_reset_playback(sim_sc);
+    sim_sc->loaded = true;
+    sim_sc->running = true;
+    double dur = sim_sc->total_sec > 0.0 ? sim_sc->total_sec : script_total_duration_sec(sim_sc);
+    if (dur <= 0.0) dur = 16.0;
+    if (dur > 300.0) dur = 300.0;
+
+    int tv = rack_total_voices(sim);
+    if (tv > 24) tv = 24;
+    gui->score_voices = tv;
+
+    int cap = 1024;
+    ScoreNote *notes = (ScoreNote *)malloc((size_t)cap * sizeof(ScoreNote));
+    if (!notes) {
+        script_free_clone(sim_sc);
+        free(sim_sc); free(sim);
+        return;
+    }
+    int count = 0;
+
+    bool active[24] = {0};
+    double st[24] = {0};
+    uint8_t smidi[24] = {0}, swave[24] = {0}, span[24] = {0};
+
+    const double dt = 0.01;
+    int steps = (int)(dur / dt) + 1;
+    for (int s = 0; s <= steps; s++) {
+        double t = (double)s * dt;
+        if (s > 0) script_tick(sim_sc, sim, dt);
+        for (int v = 0; v < tv; v++) {
+            bool gate = rack_get_voice_gate(sim, v);
+            double hz = rack_get_voice_freq_hz(sim, v);
+            int midi = (hz >= 15.0) ? (int)(69.0 + 12.0 * log2(hz / 440.0) + 0.5) : 0;
+            if (midi < 0) midi = 0;
+            if (midi > 127) midi = 127;
+
+            uint8_t wave = 0, pan = 128;
+            int c = 0, lv = 0;
+            if (rack_map_voice(sim, v, &c, &lv) && sim->chips[c].type == CHIP_SID) {
+                wave = (sim->chips[c].sid.regs[lv * 7 + 4] >> 4) & 0x0F;
+                pan = sim->chips[c].sid.regs[30 + lv];
+            }
+
+            if (active[v] && (!gate || (midi > 0 && midi != smidi[v]))) {
+                if (count >= cap && cap < 65536) {
+                    int ncap = cap * 2;
+                    ScoreNote *nn = (ScoreNote *)realloc(notes, (size_t)ncap * sizeof(ScoreNote));
+                    if (nn) { notes = nn; cap = ncap; }
+                }
+                if (count < cap) {
+                    notes[count++] = (ScoreNote){
+                        .start_sec = st[v], .end_sec = t,
+                        .voice = (uint8_t)v, .midi = smidi[v],
+                        .wave = swave[v], .pan = span[v]
+                    };
+                }
+                active[v] = false;
+            }
+            if (!active[v] && gate && midi > 0) {
+                active[v] = true;
+                st[v] = t;
+                smidi[v] = (uint8_t)midi;
+                swave[v] = wave;
+                span[v] = pan;
+            }
+        }
+    }
+    for (int v = 0; v < tv; v++) {
+        if (active[v] && count < cap) {
+            notes[count++] = (ScoreNote){
+                .start_sec = st[v], .end_sec = dur,
+                .voice = (uint8_t)v, .midi = smidi[v],
+                .wave = swave[v], .pan = span[v]
+            };
+        }
+    }
+
+    gui->score_notes = notes;
+    gui->score_count = count;
+
+    script_free_clone(sim_sc);
+    free(sim_sc);
+    free(sim);
+}
+
 static void gui_sync_analysis_listings(GuiState *gui, CliContext *cli) {
+    bool rebuild_score = false;
     SDL_LockMutex(cli->lock);
     uint32_t gen = cli->script->doc_gen;
     if (gen != gui->cached_doc_gen) {
@@ -604,8 +726,12 @@ static void gui_sync_analysis_listings(GuiState *gui, CliContext *cli) {
         gui->inspect_valid = false;
         gui->inspect_time_sec = 0.0;
         gui->cached_doc_gen = gen;
+        rebuild_score = true;
     }
     SDL_UnlockMutex(cli->lock);
+    if (rebuild_score) {
+        gui_build_score_notes(gui, cli);
+    }
 }
 
 static bool gui_parse_line_time_sec(const char *ln, double bpm, double clk, double *out_sec) {
@@ -812,13 +938,13 @@ static void gui_toggle_play_pause(GuiState *gui, CliContext *cli) {
 }
 
 static void gui_sync_script_to_scrub(GuiState *gui, CliContext *cli) {
-    if (gui->mode != GUI_MODE_ANALYSIS || !gui->analysis_show_script) return;
+    if (gui->mode != GUI_MODE_ANALYSIS || gui->analysis_view == 1) return;
     SDL_LockMutex(cli->lock);
     double t = cli->script->elapsed_sec;
     double bpm = cli->script->bpm;
     double clk = cli->script->clock_hz;
     SDL_UnlockMutex(cli->lock);
-    gui_scroll_script_to_time(gui, t, bpm, clk);
+    if (gui->analysis_view == 0) gui_scroll_script_to_time(gui, t, bpm, clk);
     gui_eval_rslab_at_time(gui, cli, t);
 }
 
@@ -1813,7 +1939,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             gui_toggle_play_pause(gui, cli);
             return true;
         }
-        if (gui->mode == GUI_MODE_ANALYSIS && gui->analysis_show_script &&
+        if (gui->mode == GUI_MODE_ANALYSIS && gui->analysis_view == 0 &&
             (sym == SDLK_HOME || sym == SDLK_END || sym == SDLK_UP || sym == SDLK_DOWN)) {
             gui_nav_script_block(gui, cli, sym);
             return true;
@@ -1840,18 +1966,29 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (gui->mode == GUI_MODE_ANALYSIS) {
             const int vis_rows = 26;
             if (pt_in(mx, my, 16, 228, 1008, 408)) {
-                if (!gui->analysis_show_script) {
+                if (gui->analysis_view == 1) {
                     int max_s = gui->dis_listing.count - vis_rows;
                     if (max_s < 0) max_s = 0;
                     gui->dis_scroll -= ev->wheel.y * 4;
                     if (gui->dis_scroll < 0) gui->dis_scroll = 0;
                     if (gui->dis_scroll > max_s) gui->dis_scroll = max_s;
-                } else {
+                } else if (gui->analysis_view == 0) {
                     int max_s = gui->scr_listing.count - vis_rows;
                     if (max_s < 0) max_s = 0;
                     gui->scr_scroll -= ev->wheel.y * 4;
                     if (gui->scr_scroll < 0) gui->scr_scroll = 0;
                     if (gui->scr_scroll > max_s) gui->scr_scroll = max_s;
+                } else {
+                    SDL_LockMutex(cli->lock);
+                    if (cli->script->loaded) {
+                        double dur = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
+                        double nt = cli->script->elapsed_sec - ev->wheel.y * (gui->score_window_sec * 0.12);
+                        if (nt < 0.0) nt = 0.0;
+                        if (nt > dur) nt = dur;
+                        script_seek(cli->script, cli->rack, nt);
+                    }
+                    SDL_UnlockMutex(cli->lock);
+                    gui_sync_script_to_scrub(gui, cli);
                 }
                 return true;
             }
@@ -2077,19 +2214,27 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 }
                 return true;
             }
-            if (pt_in(mx, my, 28, 156, 194, 22)) {
-                gui->analysis_show_script = true;
+            if (pt_in(mx, my, 28, 156, 146, 22)) {
+                gui->analysis_view = 0;
                 SDL_LockMutex(cli->lock);
                 double t = cli->script->elapsed_sec;
                 SDL_UnlockMutex(cli->lock);
                 gui_eval_rslab_at_time(gui, cli, t);
                 return true;
             }
-            if (pt_in(mx, my, 230, 156, 150, 22)) {
-                gui->analysis_show_script = false;
+            if (pt_in(mx, my, 182, 156, 134, 22)) {
+                gui->analysis_view = 1;
                 return true;
             }
-            if (gui->analysis_show_script) {
+            if (pt_in(mx, my, 324, 156, 148, 22)) {
+                gui->analysis_view = 2;
+                SDL_LockMutex(cli->lock);
+                double t = cli->script->elapsed_sec;
+                SDL_UnlockMutex(cli->lock);
+                gui_eval_rslab_at_time(gui, cli, t);
+                return true;
+            }
+            if (gui->analysis_view != 1) {
                 /* Chip < > selector */
                 if (pt_in(mx, my, 896, 80, 22, 16)) {
                     if (gui->inspect_chip > 0) gui->inspect_chip--;
@@ -2115,6 +2260,8 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                     gui->reg_dialog_open = true;
                     return true;
                 }
+            }
+            if (gui->analysis_view == 0) {
                 /* Small Edit button in RSLAB Script header bar */
                 if (pt_in(mx, my, 956, 232, 60, 18)) {
                     gui_edit_rslab_script(gui, cli);
@@ -2139,6 +2286,35 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                             gui_eval_rslab_at_time(gui, cli, t);
                         }
                     }
+                    return true;
+                }
+            } else if (gui->analysis_view == 2) {
+                /* Score view header controls: PIANO/GUITAR HERO toggle & Zoom -/+ */
+                if (pt_in(mx, my, 730, 232, 118, 18)) {
+                    gui->score_guitar_hero = !gui->score_guitar_hero;
+                    return true;
+                }
+                if (pt_in(mx, my, 856, 232, 26, 18)) {
+                    if (gui->score_window_sec > 2.0) gui->score_window_sec *= 0.5;
+                    return true;
+                }
+                if (pt_in(mx, my, 988, 232, 26, 18)) {
+                    if (gui->score_window_sec < 64.0) gui->score_window_sec *= 2.0;
+                    return true;
+                }
+                /* Click in Piano-Roll score area -> seek to time */
+                if (!gui->score_guitar_hero && pt_in(mx, my, 74, 254, 944, 376)) {
+                    SDL_LockMutex(cli->lock);
+                    double cur_t = cli->script->elapsed_sec;
+                    double dur = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
+                    double win = gui->score_window_sec > 0.0 ? gui->score_window_sec : 8.0;
+                    double t0 = cur_t - win * 0.25;
+                    double clicked_t = t0 + ((double)(mx - 74) / 944.0) * win;
+                    if (clicked_t < 0.0) clicked_t = 0.0;
+                    if (clicked_t > dur) clicked_t = dur;
+                    if (cli->script->loaded) script_seek(cli->script, cli->rack, clicked_t);
+                    SDL_UnlockMutex(cli->lock);
+                    gui_sync_script_to_scrub(gui, cli);
                     return true;
                 }
             }
@@ -2349,6 +2525,195 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
     return true;
 }
 
+static Color score_note_color(const ScoreNote *sn, bool active) {
+    if (active) return (Color){255, 240, 140, 255};
+    if (sn->wave & 0x08) return C_MAGENTA; /* NOISE */
+    if (sn->wave & 0x02) return C_AMBER;   /* SAW */
+    if (sn->wave & 0x04) return C_CYAN;    /* PULSE */
+    if (sn->wave & 0x01) return C_GREEN;   /* TRI */
+    static const Color vpal[6] = {
+        {72,224,240,255}, {245,190,65,255}, {80,230,130,255},
+        {235,95,210,255}, {130,175,255,255}, {255,135,95,255}
+    };
+    return vpal[sn->voice % 6];
+}
+
+static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, double cur_t, double total_t) {
+    const int px = 16, py = 228, pw = 1008, ph = 408;
+    fill_rect(r, px, py, pw, ph, C_PANEL);
+    draw_rect(r, px, py, pw, ph, C_GREEN);
+
+    double win = gui->score_window_sec > 0.0 ? gui->score_window_sec : 8.0;
+    char hdr[128];
+    snprintf(hdr, sizeof(hdr), "SCORE TIMELINE (%s)  [Notes: %d | Voices: %d | Win: %.0fs]",
+             gui->score_guitar_hero ? "GUITAR HERO" : "PIANO ROLL",
+             gui->score_count, gui->score_voices, win);
+    draw_text(r, px + 8, py + 8, hdr, C_GREEN, 1);
+
+    /* Mode toggle & Zoom controls in header */
+    fill_rect(r, 730, 232, 118, 18, C_ACCENT);
+    draw_rect(r, 730, 232, 118, 18, C_CYAN);
+    draw_text(r, 740, 237, gui->score_guitar_hero ? "PIANO ROLL" : "GUITAR HERO", C_TEXT, 1);
+
+    fill_rect(r, 856, 232, 26, 18, C_ACCENT); draw_rect(r, 856, 232, 26, 18, C_BORDER);
+    draw_text(r, 865, 237, "-", C_TEXT, 1);
+    char zbuf[20];
+    snprintf(zbuf, sizeof(zbuf), "ZOOM %2.0fs", win);
+    draw_text(r, 892, 237, zbuf, C_AMBER, 1);
+    fill_rect(r, 988, 232, 26, 18, C_ACCENT); draw_rect(r, 988, 232, 26, 18, C_BORDER);
+    draw_text(r, 997, 237, "+", C_TEXT, 1);
+
+    const int ax = 22, ay = 254, aw = 996, ah = ph - 32;
+    fill_rect(r, ax, ay, aw, ah, C_BG);
+
+    if (gui->score_count <= 0) {
+        draw_text(r, ax + 24, ay + 24, "No gated note events captured in current script.", C_DIM, 1);
+        return;
+    }
+
+    static const char *const nnames[12] = {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+
+    if (!gui->score_guitar_hero) {
+        /* Piano-Roll / Staff Score View */
+        const int gx = 74, gw = 944;
+        const int midi_min = 30, midi_max = 96; /* F#1 .. C7 */
+        const int span = midi_max - midi_min + 1;
+
+        /* Horizontal octave & staff lines */
+        for (int m = midi_min; m <= midi_max; m++) {
+            int y = ay + ah - 1 - ((m - midi_min) * (ah - 8)) / span - 4;
+            int pc = m % 12;
+            if (pc == 0) { /* C lines */
+                set_col(r, (Color){44, 54, 90, 255});
+                SDL_RenderDrawLine(r, gx, y, gx + gw, y);
+                char olbl[8];
+                snprintf(olbl, sizeof(olbl), "C%d", (m / 12) - 1);
+                draw_text(r, ax + 8, y - 4, olbl, C_CYAN, 1);
+            } else if (m == 64 || m == 67 || m == 71 || m == 74 || m == 77) {
+                /* Faint treble staff lines (E4 G4 B4 D5 F5) */
+                set_col(r, (Color){32, 38, 66, 255});
+                SDL_RenderDrawLine(r, gx, y, gx + gw, y);
+            }
+        }
+
+        double t0 = cur_t - win * 0.25;
+        double t1 = t0 + win;
+
+        /* Beat/second vertical grid lines */
+        int s0 = (int)floor(t0);
+        int s1 = (int)ceil(t1);
+        for (int sec = s0; sec <= s1; sec++) {
+            if (sec < 0 || (total_t > 0.0 && sec > total_t)) continue;
+            int x = gx + (int)(((double)sec - t0) / win * gw);
+            if (x >= gx && x < gx + gw) {
+                set_col(r, (Color){34, 42, 72, 255});
+                SDL_RenderDrawLine(r, x, ay, x, ay + ah);
+                char tlbl[16];
+                snprintf(tlbl, sizeof(tlbl), "%ds", sec);
+                draw_text(r, x + 2, ay + 4, tlbl, C_DIM, 1);
+            }
+        }
+
+        int note_h = (ah - 8) / span;
+        if (note_h < 4) note_h = 4;
+
+        for (int i = 0; i < gui->score_count; i++) {
+            const ScoreNote *sn = &gui->score_notes[i];
+            if (sn->end_sec < t0 || sn->start_sec > t1) continue;
+            int m = sn->midi;
+            if (m < midi_min) m = midi_min;
+            if (m > midi_max) m = midi_max;
+
+            double cs = sn->start_sec < t0 ? t0 : sn->start_sec;
+            double ce = sn->end_sec > t1 ? t1 : sn->end_sec;
+            int x0 = gx + (int)((cs - t0) / win * gw);
+            int x1 = gx + (int)((ce - t0) / win * gw);
+            int nw = x1 - x0;
+            if (nw < 3) nw = 3;
+            int y = ay + ah - 1 - ((m - midi_min) * (ah - 8)) / span - note_h / 2 - 4;
+            bool active = (cur_t >= sn->start_sec && cur_t <= sn->end_sec);
+            Color col = score_note_color(sn, active);
+            fill_rect(r, x0, y, nw, note_h, col);
+            if (nw >= 28 && note_h >= 8) {
+                char nstr[8];
+                snprintf(nstr, sizeof(nstr), "%s%d", nnames[sn->midi % 12], (sn->midi / 12) - 1);
+                draw_text(r, x0 + 2, y, nstr, C_BG, 1);
+            }
+        }
+
+        /* Playhead line */
+        int px_play = gx + (int)((cur_t - t0) / win * gw);
+        if (px_play >= gx && px_play <= gx + gw) {
+            set_col(r, (Color){255, 255, 255, 255});
+            SDL_RenderDrawLine(r, px_play, ay, px_play, ay + ah);
+            SDL_RenderDrawLine(r, px_play + 1, ay, px_play + 1, ay + ah);
+        }
+    } else {
+        /* Guitar-Hero Perspective Highway (per-voice lanes scrolling down to Hit Bar) */
+        int lanes = gui->score_voices > 0 ? gui->score_voices : 3;
+        if (lanes > 24) lanes = 24;
+        const int hit_y = ay + ah - 32;
+        const int top_y = ay + 18;
+        const int top_w = 560, bot_w = 940;
+        const int cx = ax + aw / 2;
+
+        /* Perspective lane dividers */
+        for (int l = 0; l <= lanes; l++) {
+            float frac = (float)l / (float)lanes - 0.5f;
+            int tx = cx + (int)(frac * top_w);
+            int bx = cx + (int)(frac * bot_w);
+            set_col(r, (l == 0 || l == lanes) ? C_CYAN : (Color){44, 52, 86, 255});
+            SDL_RenderDrawLine(r, tx, top_y, bx, hit_y + 18);
+        }
+
+        /* Glowing Hit Bar */
+        fill_rect(r, cx - bot_w / 2, hit_y - 3, bot_w, 6, (Color){50, 90, 120, 255});
+        draw_rect(r, cx - bot_w / 2, hit_y - 3, bot_w, 6, C_CYAN);
+
+        /* Lane labels at bottom */
+        for (int l = 0; l < lanes; l++) {
+            float frac = ((float)l + 0.5f) / (float)lanes - 0.5f;
+            int bx = cx + (int)(frac * bot_w);
+            char vlbl[8];
+            snprintf(vlbl, sizeof(vlbl), "V%d", l + 1);
+            draw_text(r, bx - 8, hit_y + 10, vlbl, C_DIM, 1);
+        }
+
+        double look = win * 0.5;
+        if (look < 2.0) look = 2.0;
+
+        for (int i = 0; i < gui->score_count; i++) {
+            const ScoreNote *sn = &gui->score_notes[i];
+            if (sn->voice >= lanes) continue;
+            if (sn->end_sec < cur_t - 0.1 || sn->start_sec > cur_t + look) continue;
+
+            double dt_s = sn->start_sec - cur_t;
+            double dt_e = sn->end_sec - cur_t;
+            if (dt_s < 0.0) dt_s = 0.0;
+            if (dt_e > look) dt_e = look;
+
+            float p0 = 1.0f - (float)(dt_s / look); /* 1.0 at hit_y, 0.0 at top_y */
+            float p1 = 1.0f - (float)(dt_e / look);
+            int y_bot = top_y + (int)(p0 * (float)(hit_y - top_y));
+            int y_top = top_y + (int)(p1 * (float)(hit_y - top_y));
+            if (y_bot - y_top < 6) y_top = y_bot - 6;
+
+            float frac = ((float)sn->voice + 0.5f) / (float)lanes - 0.5f;
+            float w_at_p = (float)top_w + p0 * (float)(bot_w - top_w);
+            int nx = cx + (int)(frac * w_at_p);
+            int nw = (int)(w_at_p / (float)lanes) - 4;
+            if (nw < 8) nw = 8;
+
+            bool active = (cur_t >= sn->start_sec && cur_t <= sn->end_sec);
+            Color col = score_note_color(sn, active);
+            fill_rect(r, nx - nw / 2, y_top, nw, y_bot - y_top, col);
+            if (active) {
+                draw_rect(r, nx - nw / 2 - 1, hit_y - 6, nw + 2, 12, (Color){255, 255, 255, 255});
+            }
+        }
+    }
+}
+
 void gui_render(GuiState *gui, CliContext *cli) {
     gui_poll_editor(gui);
     gui_tick_sequencer(gui, cli);
@@ -2553,17 +2918,22 @@ void gui_render(GuiState *gui, CliContext *cli) {
             draw_text(r, 357, 131, "HDR", has_hdr ? C_CYAN : C_DIM, 1);
         }
 
-        /* View switcher: RSLAB Script (.rslab) vs. 6502 Assembly */
-        bool show_scr = gui->analysis_show_script;
-        fill_rect(r, 28, 156, 194, 22, show_scr ? (Color){36, 62, 102, 255} : C_BG);
-        draw_rect(r, 28, 156, 194, 22, show_scr ? C_CYAN : C_BORDER);
-        draw_text(r, 41, 163, "RSLAB SCRIPT (.rslab)", show_scr ? C_CYAN : C_DIM, 1);
-        if (show_scr) fill_rect(r, 41, 173, 21 * 8, 2, C_CYAN);
+        /* View switcher: RSLAB Script (.rslab) vs. 6502 Assembly vs. Score */
+        int av = gui->analysis_view;
+        fill_rect(r, 28, 156, 146, 22, av == 0 ? (Color){36, 62, 102, 255} : C_BG);
+        draw_rect(r, 28, 156, 146, 22, av == 0 ? C_CYAN : C_BORDER);
+        draw_text(r, 41, 163, "RSLAB SCRIPT", av == 0 ? C_CYAN : C_DIM, 1);
+        if (av == 0) fill_rect(r, 41, 173, 12 * 8, 2, C_CYAN);
 
-        fill_rect(r, 230, 156, 150, 22, !show_scr ? (Color){36, 62, 102, 255} : C_BG);
-        draw_rect(r, 230, 156, 150, 22, !show_scr ? C_AMBER : C_BORDER);
-        draw_text(r, 246, 163, "6502 ASSEMBLY", !show_scr ? C_AMBER : C_DIM, 1);
-        if (!show_scr) fill_rect(r, 246, 173, 13 * 8, 2, C_AMBER);
+        fill_rect(r, 182, 156, 134, 22, av == 1 ? (Color){36, 62, 102, 255} : C_BG);
+        draw_rect(r, 182, 156, 134, 22, av == 1 ? C_AMBER : C_BORDER);
+        draw_text(r, 196, 163, "6502 ASSEMBLY", av == 1 ? C_AMBER : C_DIM, 1);
+        if (av == 1) fill_rect(r, 196, 173, 13 * 8, 2, C_AMBER);
+
+        fill_rect(r, 324, 156, 148, 22, av == 2 ? (Color){36, 62, 102, 255} : C_BG);
+        draw_rect(r, 324, 156, 148, 22, av == 2 ? C_GREEN : C_BORDER);
+        draw_text(r, 338, 163, "SCORE TIMELINE", av == 2 ? C_GREEN : C_DIM, 1);
+        if (av == 2) fill_rect(r, 338, 173, 14 * 8, 2, C_GREEN);
 
         /* Bytecode footer summary if present */
         if (gui->scr_listing.count > 0) {
@@ -2623,7 +2993,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
     /* 3. Top-Right Panel: Oscilloscope, 6502 Memory Map, or RSLAB Register Inspector */
     fill_rect(r, 520, 76, 504, 142, C_PANEL);
     draw_rect(r, 520, 76, 504, 142, C_BORDER);
-    if (gui->mode == GUI_MODE_ANALYSIS && gui->analysis_show_script) {
+    if (gui->mode == GUI_MODE_ANALYSIS && gui->analysis_view != 1) {
         if (!gui->inspect_valid) gui_eval_rslab_at_time(gui, cli, doc_elapsed);
         draw_text(r, 528, 84, "REGISTER INSPECTOR", C_CYAN, 1);
 
@@ -2737,9 +3107,12 @@ void gui_render(GuiState *gui, CliContext *cli) {
     }
 
     if (gui->mode == GUI_MODE_ANALYSIS) {
+        if (gui->analysis_view == 2) {
+            gui_draw_score_view(r, gui, doc_elapsed, doc_total);
+        } else {
         /* Full-width Tabbed Code Viewer (y=228..636) */
         const int ph = 408, row_h = 14, vis_rows = (ph - 32) / row_h;
-        bool show_scr = gui->analysis_show_script;
+        bool show_scr = (gui->analysis_view == 0);
         const DisasmListing *lst = show_scr ? &gui->scr_listing : &gui->dis_listing;
         int cur_scr = show_scr ? gui->scr_scroll : gui->dis_scroll;
         Color ac = show_scr ? C_CYAN : C_AMBER;
@@ -2765,6 +3138,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
             }
             const char *ln = lst->lines[idx];
             if (ln && ln[0]) gui_draw_code_line(r, 28, 258 + row * row_h, ln, show_scr);
+        }
         }
     } else {
     if (total_v > 3) {
