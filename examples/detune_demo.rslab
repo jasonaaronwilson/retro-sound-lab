@@ -1,0 +1,86 @@
+// Micro-Detune (virt_detune) 2-SID Unison Demo
+// Demonstrates 6502-compatible per-voice micro-detuning in cents:
+//   - v1 & v4: Stereo unison saw lead (-10 cents Left, +10 cents Right)
+//   - v2 & v5: Detuned pulse chord pad (-7 cents Left, +7 cents Right)
+//   - v3 & v6: Tight sub/octave bass (0 cents Center)
+
+chips = 2 * SID;
+
+bpm = 96;
+loop_beats = 16;
+vol = 12;
+stereo = STEREO_ON;
+
+// Unison Saw Lead Pair (Left & Right)
+v1.wave = SAW; v1.pan = PAN_LEFT;  v1.virt_detune = -10;
+v1.attack = ATK_FAST; v1.decay = DEC_MED; v1.sustain = 11; v1.release = REL_MED;
+
+v4.wave = SAW; v4.pan = PAN_RIGHT; v4.virt_detune = 10;
+v4.attack = ATK_FAST; v4.decay = DEC_MED; v4.sustain = 11; v4.release = REL_MED;
+
+// Detuned Pulse Pad Pair (Left-Center & Right-Center)
+v2.wave = PULSE; v2.pw = $0600; v2.pan = 48;  v2.virt_detune = -7;
+v2.attack = ATK_MED; v2.decay = DEC_SLOW; v2.sustain = 7; v2.release = REL_MED;
+
+v5.wave = PULSE; v5.pw = $0600; v5.pan = 208; v5.virt_detune = 7;
+v5.attack = ATK_MED; v5.decay = DEC_SLOW; v5.sustain = 7; v5.release = REL_MED;
+
+// Clean Center Bass Pair (Triangle sub + Pulse octave)
+v3.wave = TRI; v3.pan = PAN_CENTER;
+v3.attack = ATK_INSTANT; v3.decay = DEC_SLOW; v3.sustain = 11; v3.release = REL_FAST;
+
+v6.wave = PULSE; v6.pw = $0400; v6.pan = PAN_CENTER; v6.virt_detune = 4;
+v6.attack = ATK_INSTANT; v6.decay = DEC_MED; v6.sustain = 7; v6.release = REL_FAST;
+
+// Bar 1: Dm
+beat(0) {
+    v1.freq = D4; v1.gate = ON; v4.freq = D4; v4.gate = ON;
+    v2.freq = A3; v2.gate = ON; v5.freq = F4; v5.gate = ON;
+    v3.freq = D2; v3.gate = ON; v6.freq = D3; v6.gate = ON;
+}
+beat(2) {
+    v1.freq = F4; v4.freq = F4;
+}
+beat(3) {
+    v1.freq = A4; v4.freq = A4;
+}
+
+// Bar 2: Bb
+beat(4) {
+    v1.freq = D5; v4.freq = D5;
+    v2.freq = F3; v5.freq = D4;
+    v3.freq = Bb1; v6.freq = Bb2;
+}
+beat(6) {
+    v1.freq = C5; v4.freq = C5;
+}
+beat(7) {
+    v1.freq = Bb4; v4.freq = Bb4;
+}
+
+// Bar 3: C
+beat(8) {
+    v1.freq = A4; v4.freq = A4;
+    v2.freq = G3; v5.freq = E4;
+    v3.freq = C2; v6.freq = C3;
+}
+beat(10) {
+    v1.freq = G4; v4.freq = G4;
+}
+beat(11) {
+    v1.freq = E4; v4.freq = E4;
+}
+
+// Bar 4: A7 -> Dm
+beat(12) {
+    v1.freq = F4; v4.freq = F4;
+    v2.freq = A3; v5.freq = C#4;
+    v3.freq = A1; v6.freq = A2;
+}
+beat(14) {
+    v1.freq = E4; v4.freq = E4;
+}
+beat(16) - milli(30) {
+    v1.gate = OFF; v2.gate = OFF; v3.gate = OFF;
+    v4.gate = OFF; v5.gate = OFF; v6.gate = OFF;
+}

@@ -167,7 +167,7 @@ static bool parse_atom_value(const char *s, BitfieldId field, uint32_t *out, dou
         field == BF_LFO_RATE || field == BF_LFO_DEPTH ||
         field == BF_GLOBAL_LFO_RATE || field == BF_GLOBAL_LFO_DEPTH || field == BF_TRANS_MS ||
         field == BF_FENV_ATTACK || field == BF_FENV_DECAY || field == BF_FENV_SUSTAIN ||
-        field == BF_FENV_RELEASE || field == BF_FENV_DEPTH) {
+        field == BF_FENV_RELEASE || field == BF_FENV_DEPTH || field == BF_VIRT_DETUNE) {
         double fval = strtod(s, &end);
         bool ok_unit = (*end == '\0');
         if (!ok_unit && (field == BF_FREQ_HZ || field == BF_VIB_RATE ||
@@ -284,6 +284,7 @@ static bool lookup_bitfield(const char *name, BitfieldId *out_id, int *out_voice
             if (strcasecmp(sub, "virt_vib_rate") == 0) { *out_id = BF_VIB_RATE; return true; }
             if (strcasecmp(sub, "virt_vib_depth") == 0) { *out_id = BF_VIB_DEPTH; return true; }
             if (strcasecmp(sub, "virt_vib_delay") == 0) { *out_id = BF_VIB_DELAY; return true; }
+            if (strcasecmp(sub, "virt_detune") == 0) { *out_id = BF_VIRT_DETUNE; return true; }
             if (strcasecmp(sub, "virt_lfo_target") == 0) { *out_id = BF_LFO_TARGET; return true; }
             if (strcasecmp(sub, "virt_lfo_rate") == 0) { *out_id = BF_LFO_RATE; return true; }
             if (strcasecmp(sub, "virt_lfo_depth") == 0) { *out_id = BF_LFO_DEPTH; return true; }
@@ -946,6 +947,21 @@ static void script_apply_assign_ex(RslabScript *sc, SoundRack *rack, const Scrip
             } else {
                 vb->base_hz = ((double)a->value * SID_CLOCK_PAL) / 16777216.0;
             }
+            if (vb->detune_cents != 0.0 && vb->base_hz > 0.0) {
+                double dh = vb->base_hz * pow(2.0, vb->detune_cents / 1200.0);
+                rack_set_voice_freq_hz(rack, a->voice, dh);
+                return;
+            }
+        } else if (a->field == BF_VIRT_DETUNE) {
+            double dc = a->fvalue;
+            if (dc < -1200.0) dc = -1200.0;
+            if (dc > 1200.0) dc = 1200.0;
+            vb->detune_cents = dc;
+            if (vb->base_hz > 0.0) {
+                double dh = vb->base_hz * pow(2.0, vb->detune_cents / 1200.0);
+                rack_set_voice_freq_hz(rack, a->voice, dh);
+            }
+            return;
         } else if (a->field == BF_WAVE) {
             tr->main_wave = (uint8_t)((a->value & 0x0F) << 4);
         } else if (a->field == BF_CTRL) {
@@ -1012,7 +1028,8 @@ static void script_apply_assign_ex(RslabScript *sc, SoundRack *rack, const Scrip
         } else if (a->field == BF_VIB_DEPTH) {
             vb->vib_depth = a->fvalue < 0.0 ? 0.0 : (a->fvalue > 1200.0 ? 1200.0 : a->fvalue);
             if (vb->vib_depth == 0.0 && vb->base_hz > 0.0) {
-                rack_set_voice_freq_hz(rack, a->voice, vb->base_hz);
+                double dh = vb->base_hz * pow(2.0, vb->detune_cents / 1200.0);
+                rack_set_voice_freq_hz(rack, a->voice, dh);
             }
             return;
         } else if (a->field == BF_VIB_DELAY) {
@@ -1090,7 +1107,7 @@ void script_tick(RslabScript *sc, SoundRack *rack, double dt) {
                 else if (vb->gate_time < delay_sec + 0.15) env = (vb->gate_time - delay_sec) / 0.15;
             }
             if (env > 0.0) {
-                double cents = vb->vib_depth * env * sin(6.28318530717958647692 * rate * vb->gate_time);
+                double cents = vb->detune_cents + vb->vib_depth * env * sin(6.28318530717958647692 * rate * vb->gate_time);
                 double mod_hz = vb->base_hz * pow(2.0, cents / 1200.0);
                 rack_set_voice_freq_hz(rack, v, mod_hz);
             }
@@ -1118,7 +1135,7 @@ void script_tick(RslabScript *sc, SoundRack *rack, double dt) {
                 if (pan > 255) pan = 255;
                 rack_set_voice_pan(rack, v, (uint8_t)pan);
             } else if (lf->target == LFO_FREQ && vb->base_hz > 0.0 && vb->gate_on) {
-                double mod_hz = vb->base_hz * pow(2.0, (lf->depth * s) / 1200.0);
+                double mod_hz = vb->base_hz * pow(2.0, (vb->detune_cents + lf->depth * s) / 1200.0);
                 rack_set_voice_freq_hz(rack, v, mod_hz);
             }
         }
@@ -1395,6 +1412,7 @@ static void write_assign_rslab(FILE *f, const ScriptAssign *a) {
         case BF_VIB_RATE:      fprintf(f, "v%d.virt_vib_rate = %.2f;", vn, a->fvalue); break;
         case BF_VIB_DEPTH:     fprintf(f, "v%d.virt_vib_depth = %.2f;", vn, a->fvalue); break;
         case BF_VIB_DELAY:     fprintf(f, "v%d.virt_vib_delay = %.1f;", vn, a->fvalue); break;
+        case BF_VIRT_DETUNE:   fprintf(f, "v%d.virt_detune = %.1f;", vn, a->fvalue); break;
         case BF_LFO_TARGET:    fprintf(f, "v%d.virt_lfo_target = %s;", vn,
                                        v == LFO_PW ? "PW" : (v == LFO_PAN ? "PAN" : (v == LFO_FREQ ? "FREQ" : "OFF"))); break;
         case BF_LFO_RATE:      fprintf(f, "v%d.virt_lfo_rate = %.2f;", vn, a->fvalue); break;

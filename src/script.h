@@ -50,10 +50,11 @@ typedef enum {
     BF_RELEASE,
     BF_PAN,
     BF_VOICE_FILT,
-    /* Per-voice vibrato (v = 0..23) */
+    /* Per-voice vibrato & detune (v = 0..23) */
     BF_VIB_RATE,
     BF_VIB_DEPTH,
     BF_VIB_DELAY,
+    BF_VIRT_DETUNE,
     /* Per-voice & global LFO */
     BF_LFO_TARGET,
     BF_LFO_RATE,
@@ -115,6 +116,7 @@ typedef struct {
 
 typedef struct {
     double base_hz;      /* last commanded base pitch in Hz */
+    double detune_cents; /* static micro-detune in cents (-1200..1200) */
     double vib_rate;     /* LFO frequency in Hz (default 5.5 if depth > 0) */
     double vib_depth;    /* depth in cents (0 = off) */
     double vib_delay;    /* delay in ms after gate=ON before vibrato swells in */
