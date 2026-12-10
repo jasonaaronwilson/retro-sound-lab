@@ -8,7 +8,8 @@
 #include <stdbool.h>
 
 typedef enum {
-    GUI_MODE_PLAYER = 0,
+    GUI_MODE_VISUAL = 0,
+    GUI_MODE_PLAYER,
     GUI_MODE_ANALYSIS,
     GUI_MODE_CREATE
 } GuiMode;

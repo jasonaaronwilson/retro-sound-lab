@@ -488,7 +488,7 @@ static void execute_reload_after_edit(GuiState *gui, CliContext *cli) {
 
 bool gui_init(GuiState *gui) {
     memset(gui, 0, sizeof(*gui));
-    gui->mode = GUI_MODE_PLAYER;
+    gui->mode = GUI_MODE_VISUAL;
     gui->active_voice = 0;
     gui->voice_bank = 0;
     gui->analysis_sample_frames = sidfile_use_sample_frames();
@@ -1931,7 +1931,8 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        if (sym == SDLK_RETURN || sym == SDLK_SLASH || sym == SDLK_COLON || sym == SDLK_TAB) {
+        if (gui->mode != GUI_MODE_VISUAL &&
+            (sym == SDLK_RETURN || sym == SDLK_SLASH || sym == SDLK_COLON || sym == SDLK_TAB)) {
             gui->cmd_focused = true;
             return true;
         }
@@ -1947,6 +1948,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (sym == SDLK_F1) { gui->active_voice = gui->voice_bank * 3 + 0; return true; }
         if (sym == SDLK_F2) { gui->active_voice = gui->voice_bank * 3 + 1; return true; }
         if (sym == SDLK_F3) { gui->active_voice = gui->voice_bank * 3 + 2; return true; }
+        if (sym == SDLK_F4) { gui->mode = GUI_MODE_VISUAL; return true; }
         if (sym == SDLK_F5) { gui->mode = GUI_MODE_PLAYER; return true; }
         if (sym == SDLK_F6) { gui->mode = GUI_MODE_ANALYSIS; return true; }
         if (sym == SDLK_F7) { gui->mode = GUI_MODE_CREATE; return true; }
@@ -1955,6 +1957,18 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
     if (ev->type == SDL_MOUSEWHEEL) {
         int mx = 0, my = 0;
         SDL_GetMouseState(&mx, &my);
+        if (gui->mode == GUI_MODE_VISUAL && pt_in(mx, my, 16, 354, 1008, 412)) {
+            SDL_LockMutex(cli->lock);
+            if (cli->script->loaded) {
+                double dur = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
+                double nt = cli->script->elapsed_sec - ev->wheel.y * (gui->score_window_sec * 0.12);
+                if (nt < 0.0) nt = 0.0;
+                if (nt > dur) nt = dur;
+                script_seek(cli->script, cli->rack, nt);
+            }
+            SDL_UnlockMutex(cli->lock);
+            return true;
+        }
         if (gui->mode == GUI_MODE_PLAYER && pt_in(mx, my, 16, 110, 488, 100)) {
             int max_q = gui->browser_count - 5;
             if (max_q < 0) max_q = 0;
@@ -2047,7 +2061,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
     if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
         int mx = ev->button.x, my = ev->button.y;
 
-        gui->cmd_focused = pt_in(mx, my, 16, 646, 1008, 120);
+        gui->cmd_focused = (gui->mode != GUI_MODE_VISUAL) && pt_in(mx, my, 16, 646, 1008, 120);
 
         /* Scrubber bar */
         if (pt_in(mx, my, 370, 42, 480, 26)) {
@@ -2080,10 +2094,11 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        /* 4. Workspace Mode Switcher + Rack: PLAYER / ANALYSIS / CREATE / RACK */
-        if (pt_in(mx, my, 440, 8, 78, 24)) { gui->mode = GUI_MODE_PLAYER; return true; }
-        if (pt_in(mx, my, 524, 8, 92, 24)) { gui->mode = GUI_MODE_ANALYSIS; return true; }
-        if (pt_in(mx, my, 622, 8, 78, 24)) { gui->mode = GUI_MODE_CREATE; return true; }
+        /* 4. Workspace Mode Switcher + Rack: VISUAL / PLAYER / ANALYSIS / CREATE / RACK */
+        if (pt_in(mx, my, 412, 8, 68, 24)) { gui->mode = GUI_MODE_VISUAL; gui->cmd_focused = false; return true; }
+        if (pt_in(mx, my, 484, 8, 68, 24)) { gui->mode = GUI_MODE_PLAYER; return true; }
+        if (pt_in(mx, my, 556, 8, 78, 24)) { gui->mode = GUI_MODE_ANALYSIS; return true; }
+        if (pt_in(mx, my, 638, 8, 62, 24)) { gui->mode = GUI_MODE_CREATE; return true; }
         if (pt_in(mx, my, 706, 8, 64, 24)) { gui->rack_dialog_open = true; return true; }
         if (pt_in(mx, my, 778, 8, 74, 24)) {
             gui_open_voice_editor(gui, cli, gui->active_voice);
@@ -2109,6 +2124,34 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
 
         /* Mode-specific controls */
+        if (gui->mode == GUI_MODE_VISUAL) {
+            if (pt_in(mx, my, 730, 358, 118, 18)) {
+                gui->score_guitar_hero = !gui->score_guitar_hero;
+                return true;
+            }
+            if (pt_in(mx, my, 856, 358, 26, 18)) {
+                if (gui->score_window_sec > 2.0) gui->score_window_sec *= 0.5;
+                return true;
+            }
+            if (pt_in(mx, my, 988, 358, 26, 18)) {
+                if (gui->score_window_sec < 64.0) gui->score_window_sec *= 2.0;
+                return true;
+            }
+            if (!gui->score_guitar_hero && pt_in(mx, my, 74, 380, 944, 380)) {
+                SDL_LockMutex(cli->lock);
+                double cur_t = cli->script->elapsed_sec;
+                double dur = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
+                double win = gui->score_window_sec > 0.0 ? gui->score_window_sec : 8.0;
+                double t0 = cur_t - win * 0.25;
+                double clicked_t = t0 + ((double)(mx - 74) / 944.0) * win;
+                if (clicked_t < 0.0) clicked_t = 0.0;
+                if (clicked_t > dur) clicked_t = dur;
+                if (cli->script->loaded) script_seek(cli->script, cli->rack, clicked_t);
+                SDL_UnlockMutex(cli->lock);
+                return true;
+            }
+            return true;
+        }
         if (gui->mode == GUI_MODE_PLAYER) {
             /* Subtune < > buttons */
             if (pt_in(mx, my, 436, 82, 26, 20) || pt_in(mx, my, 468, 82, 26, 20)) {
@@ -2538,8 +2581,223 @@ static Color score_note_color(const ScoreNote *sn, bool active) {
     return vpal[sn->voice % 6];
 }
 
-static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, double cur_t, double total_t) {
-    const int px = 16, py = 228, pw = 1008, ph = 408;
+static void gui_draw_guitar_hero(SDL_Renderer *r, const GuiState *gui, int ax, int ay, int aw, int ah, double cur_t, double win) {
+    if (gui->score_count <= 0) {
+        draw_text(r, ax + 24, ay + 24, "No gated note events captured in current script.", C_DIM, 1);
+        return;
+    }
+    /* Guitar-Hero Perspective Highway (per-voice lanes scrolling down to Hit Bar) */
+    int lanes = gui->score_voices > 0 ? gui->score_voices : 3;
+    if (lanes > 24) lanes = 24;
+    const int hit_y = ay + ah - 32;
+    const int top_y = ay + 18;
+    const int top_w = 560, bot_w = 940;
+    const int cx = ax + aw / 2;
+
+    /* Perspective lane dividers */
+    for (int l = 0; l <= lanes; l++) {
+        float frac = (float)l / (float)lanes - 0.5f;
+        int tx = cx + (int)(frac * top_w);
+        int bx = cx + (int)(frac * bot_w);
+        set_col(r, (l == 0 || l == lanes) ? C_CYAN : (Color){44, 52, 86, 255});
+        SDL_RenderDrawLine(r, tx, top_y, bx, hit_y + 18);
+    }
+
+    /* Glowing Hit Bar */
+    fill_rect(r, cx - bot_w / 2, hit_y - 3, bot_w, 6, (Color){50, 90, 120, 255});
+    draw_rect(r, cx - bot_w / 2, hit_y - 3, bot_w, 6, C_CYAN);
+
+    /* Lane labels at bottom */
+    for (int l = 0; l < lanes; l++) {
+        float frac = ((float)l + 0.5f) / (float)lanes - 0.5f;
+        int bx = cx + (int)(frac * bot_w);
+        char vlbl[8];
+        snprintf(vlbl, sizeof(vlbl), "V%d", l + 1);
+        draw_text(r, bx - 8, hit_y + 10, vlbl, C_DIM, 1);
+    }
+
+    double look = win * 0.5;
+    if (look < 2.0) look = 2.0;
+
+    for (int i = 0; i < gui->score_count; i++) {
+        const ScoreNote *sn = &gui->score_notes[i];
+        if (sn->voice >= lanes) continue;
+        if (sn->end_sec < cur_t - 0.1 || sn->start_sec > cur_t + look) continue;
+
+        double dt_s = sn->start_sec - cur_t;
+        double dt_e = sn->end_sec - cur_t;
+        if (dt_s < 0.0) dt_s = 0.0;
+        if (dt_e > look) dt_e = look;
+
+        float p0 = 1.0f - (float)(dt_s / look); /* 1.0 at hit_y, 0.0 at top_y */
+        float p1 = 1.0f - (float)(dt_e / look);
+        int y_bot = top_y + (int)(p0 * (float)(hit_y - top_y));
+        int y_top = top_y + (int)(p1 * (float)(hit_y - top_y));
+        if (y_bot - y_top < 6) y_top = y_bot - 6;
+
+        float frac = ((float)sn->voice + 0.5f) / (float)lanes - 0.5f;
+        float w_at_p = (float)top_w + p0 * (float)(bot_w - top_w);
+        int nx = cx + (int)(frac * w_at_p);
+        int nw = (int)(w_at_p / (float)lanes) - 4;
+        if (nw < 8) nw = 8;
+
+        bool active = (cur_t >= sn->start_sec && cur_t <= sn->end_sec);
+        Color col = score_note_color(sn, active);
+        fill_rect(r, nx - nw / 2, y_top, nw, y_bot - y_top, col);
+        if (active) {
+            draw_rect(r, nx - nw / 2 - 1, hit_y - 6, nw + 2, 12, (Color){255, 255, 255, 255});
+        }
+    }
+}
+
+static void gui_draw_oscilloscope(SDL_Renderer *r, int px, int py, int pw, int ph, const SoundRack *snap, bool stereo) {
+    fill_rect(r, px, py, pw, ph, C_PANEL);
+    draw_rect(r, px, py, pw, ph, C_BORDER);
+    draw_text(r, px + 8, py + 6, stereo ? "STEREO OSCILLOSCOPE (L=CYAN  R=MAGENTA)" : "MONO OSCILLOSCOPE", C_DIM, 1);
+
+    int sx = px + 8, sw = pw - 16;
+    if (stereo) {
+        int mid_l = py + (ph * 34) / 100;
+        int mid_r = py + (ph * 74) / 100;
+        float amp = (float)(ph * 17) / 100.0f;
+        set_col(r, (Color){45, 50, 85, 255});
+        SDL_RenderDrawLine(r, sx, mid_l, sx + sw, mid_l);
+        SDL_RenderDrawLine(r, sx, mid_r, sx + sw, mid_r);
+
+        set_col(r, C_CYAN);
+        for (int i = 1; i < sw; i++) {
+            int idx0 = (snap->scope_pos + (i - 1) * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
+            int idx1 = (snap->scope_pos + i * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
+            int y0 = mid_l - (int)(snap->scope_l[idx0] * amp);
+            int y1 = mid_l - (int)(snap->scope_l[idx1] * amp);
+            SDL_RenderDrawLine(r, sx + i - 1, y0, sx + i, y1);
+        }
+        set_col(r, C_MAGENTA);
+        for (int i = 1; i < sw; i++) {
+            int idx0 = (snap->scope_pos + (i - 1) * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
+            int idx1 = (snap->scope_pos + i * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
+            int y0 = mid_r - (int)(snap->scope_r[idx0] * amp);
+            int y1 = mid_r - (int)(snap->scope_r[idx1] * amp);
+            SDL_RenderDrawLine(r, sx + i - 1, y0, sx + i, y1);
+        }
+    } else {
+        int mid_m = py + (ph * 54) / 100;
+        float amp = (float)(ph * 34) / 100.0f;
+        set_col(r, (Color){45, 50, 85, 255});
+        SDL_RenderDrawLine(r, sx, mid_m, sx + sw, mid_m);
+        set_col(r, C_GREEN);
+        for (int i = 1; i < sw; i++) {
+            int idx0 = (snap->scope_pos + (i - 1) * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
+            int idx1 = (snap->scope_pos + i * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
+            int y0 = mid_m - (int)(snap->scope_l[idx0] * amp);
+            int y1 = mid_m - (int)(snap->scope_l[idx1] * amp);
+            SDL_RenderDrawLine(r, sx + i - 1, y0, sx + i, y1);
+        }
+    }
+}
+
+static void gui_draw_spectrum(SDL_Renderer *r, GuiState *gui, int sxp, int sy, int swp, int sh, const SoundRack *snap) {
+    fill_rect(r, sxp, sy, swp, sh, C_PANEL);
+    draw_rect(r, sxp, sy, swp, sh, C_BORDER);
+    draw_text(r, sxp + 8, sy + 6, "REAL-TIME FREQUENCY SPECTRUM (50 Hz - 12 kHz)", C_DIM, 1);
+
+    float re[RACK_SCOPE_LEN], im[RACK_SCOPE_LEN];
+    for (int i = 0; i < RACK_SCOPE_LEN; i++) {
+        int idx = (snap->scope_pos + i) % RACK_SCOPE_LEN;
+        float s = 0.5f * (snap->scope_l[idx] + snap->scope_r[idx]);
+        float win = 0.5f * (1.0f - cosf((float)(2.0 * M_PI * i / (RACK_SCOPE_LEN - 1))));
+        re[i] = s * win;
+        im[i] = 0.0f;
+    }
+
+    int n = RACK_SCOPE_LEN;
+    for (int i = 1, j = 0; i < n; i++) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            float tr = re[i]; re[i] = re[j]; re[j] = tr;
+            float ti = im[i]; im[i] = im[j]; im[j] = ti;
+        }
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        float ang = (float)(-2.0 * M_PI / len);
+        float wlen_r = cosf(ang), wlen_i = sinf(ang);
+        for (int i = 0; i < n; i += len) {
+            float wr = 1.0f, wi = 0.0f;
+            for (int j = 0; j < len / 2; j++) {
+                int u = i + j, v = i + j + len / 2;
+                float tr = re[v] * wr - im[v] * wi;
+                float ti = re[v] * wi + im[v] * wr;
+                re[v] = re[u] - tr; im[v] = im[u] - ti;
+                re[u] += tr;      im[u] += ti;
+                float nwr = wr * wlen_r - wi * wlen_i;
+                wi = wr * wlen_i + wi * wlen_r;
+                wr = nwr;
+            }
+        }
+    }
+
+    double sr = snap->sample_rate > 0.0 ? snap->sample_rate : 44100.0;
+    const int gx = sxp + 12, gy = sy + 18, gw = swp - 24, gh = sh - 32;
+    fill_rect(r, gx, gy, gw, gh, C_BG);
+
+    set_col(r, (Color){34, 38, 68, 255});
+    SDL_RenderDrawLine(r, gx, gy + gh / 3, gx + gw, gy + gh / 3);
+    SDL_RenderDrawLine(r, gx, gy + (2 * gh) / 3, gx + gw, gy + (2 * gh) / 3);
+
+    int bar_w = gw / GUI_SPEC_BARS;
+    for (int b = 0; b < GUI_SPEC_BARS; b++) {
+        double f0 = 50.0 * pow(12000.0 / 50.0, (double)b / GUI_SPEC_BARS);
+        double f1 = 50.0 * pow(12000.0 / 50.0, (double)(b + 1) / GUI_SPEC_BARS);
+        int k0 = (int)(f0 * n / sr);
+        int k1 = (int)(f1 * n / sr);
+        if (k0 < 1) k0 = 1;
+        if (k1 < k0) k1 = k0;
+        if (k1 >= n / 2) k1 = n / 2 - 1;
+
+        float max_mag = 0.0f;
+        for (int k = k0; k <= k1; k++) {
+            float m = sqrtf(re[k] * re[k] + im[k] * im[k]) / (float)(n * 0.25f);
+            if (m > max_mag) max_mag = m;
+        }
+        float db = 20.0f * log10f(max_mag + 1e-5f);
+        float norm = (db + 60.0f) / 60.0f;
+        if (norm < 0.0f) norm = 0.0f;
+        if (norm > 1.0f) norm = 1.0f;
+
+        gui->spec_smooth[b] = gui->spec_smooth[b] * 0.65f + norm * 0.35f;
+        if (gui->spec_smooth[b] > gui->spec_peak[b]) {
+            gui->spec_peak[b] = gui->spec_smooth[b];
+        } else {
+            gui->spec_peak[b] -= 0.012f;
+            if (gui->spec_peak[b] < 0.0f) gui->spec_peak[b] = 0.0f;
+        }
+
+        int bh = (int)(gui->spec_smooth[b] * (gh - 2));
+        int bx = gx + b * bar_w + 1;
+        int bw = bar_w - 2;
+        if (bh > 0) {
+            Color bc = (gui->spec_smooth[b] > 0.78f) ? C_MAGENTA :
+                       (gui->spec_smooth[b] > 0.45f) ? C_AMBER : C_CYAN;
+            fill_rect(r, bx, gy + gh - bh, bw, bh, bc);
+        }
+        int pk_y = gy + gh - (int)(gui->spec_peak[b] * (gh - 2));
+        if (gui->spec_peak[b] > 0.02f) {
+            fill_rect(r, bx, pk_y, bw, 2, C_TEXT);
+        }
+    }
+
+    const double lbl_freqs[7] = {60, 125, 250, 500, 1000, 4000, 10000};
+    const char  *lbl_names[7] = {"60", "125", "250", "500", "1k", "4k", "10k"};
+    for (int i = 0; i < 7; i++) {
+        double pos = log(lbl_freqs[i] / 50.0) / log(12000.0 / 50.0);
+        int lx = gx + (int)(pos * gw);
+        draw_text(r, lx, gy + gh + 3, lbl_names[i], C_DIM, 1);
+    }
+}
+
+static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, int px, int py, int pw, int ph, double cur_t, double total_t) {
     fill_rect(r, px, py, pw, ph, C_PANEL);
     draw_rect(r, px, py, pw, ph, C_GREEN);
 
@@ -2551,19 +2809,20 @@ static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, double cur
     draw_text(r, px + 8, py + 8, hdr, C_GREEN, 1);
 
     /* Mode toggle & Zoom controls in header */
-    fill_rect(r, 730, 232, 118, 18, C_ACCENT);
-    draw_rect(r, 730, 232, 118, 18, C_CYAN);
-    draw_text(r, 740, 237, gui->score_guitar_hero ? "PIANO ROLL" : "GUITAR HERO", C_TEXT, 1);
+    int hy = py + 4;
+    fill_rect(r, 730, hy, 118, 18, C_ACCENT);
+    draw_rect(r, 730, hy, 118, 18, C_CYAN);
+    draw_text(r, 740, hy + 5, gui->score_guitar_hero ? "MODE: GUITAR" : "MODE: PIANO", C_TEXT, 1);
 
-    fill_rect(r, 856, 232, 26, 18, C_ACCENT); draw_rect(r, 856, 232, 26, 18, C_BORDER);
-    draw_text(r, 865, 237, "-", C_TEXT, 1);
+    fill_rect(r, 856, hy, 26, 18, C_ACCENT); draw_rect(r, 856, hy, 26, 18, C_BORDER);
+    draw_text(r, 865, hy + 5, "-", C_TEXT, 1);
     char zbuf[20];
     snprintf(zbuf, sizeof(zbuf), "ZOOM %2.0fs", win);
-    draw_text(r, 892, 237, zbuf, C_AMBER, 1);
-    fill_rect(r, 988, 232, 26, 18, C_ACCENT); draw_rect(r, 988, 232, 26, 18, C_BORDER);
-    draw_text(r, 997, 237, "+", C_TEXT, 1);
+    draw_text(r, 892, hy + 5, zbuf, C_AMBER, 1);
+    fill_rect(r, 988, hy, 26, 18, C_ACCENT); draw_rect(r, 988, hy, 26, 18, C_BORDER);
+    draw_text(r, 997, hy + 5, "+", C_TEXT, 1);
 
-    const int ax = 22, ay = 254, aw = 996, ah = ph - 32;
+    const int ax = px + 6, ay = py + 26, aw = pw - 12, ah = ph - 32;
     fill_rect(r, ax, ay, aw, ah, C_BG);
 
     if (gui->score_count <= 0) {
@@ -2649,68 +2908,7 @@ static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, double cur
             SDL_RenderDrawLine(r, px_play + 1, ay, px_play + 1, ay + ah);
         }
     } else {
-        /* Guitar-Hero Perspective Highway (per-voice lanes scrolling down to Hit Bar) */
-        int lanes = gui->score_voices > 0 ? gui->score_voices : 3;
-        if (lanes > 24) lanes = 24;
-        const int hit_y = ay + ah - 32;
-        const int top_y = ay + 18;
-        const int top_w = 560, bot_w = 940;
-        const int cx = ax + aw / 2;
-
-        /* Perspective lane dividers */
-        for (int l = 0; l <= lanes; l++) {
-            float frac = (float)l / (float)lanes - 0.5f;
-            int tx = cx + (int)(frac * top_w);
-            int bx = cx + (int)(frac * bot_w);
-            set_col(r, (l == 0 || l == lanes) ? C_CYAN : (Color){44, 52, 86, 255});
-            SDL_RenderDrawLine(r, tx, top_y, bx, hit_y + 18);
-        }
-
-        /* Glowing Hit Bar */
-        fill_rect(r, cx - bot_w / 2, hit_y - 3, bot_w, 6, (Color){50, 90, 120, 255});
-        draw_rect(r, cx - bot_w / 2, hit_y - 3, bot_w, 6, C_CYAN);
-
-        /* Lane labels at bottom */
-        for (int l = 0; l < lanes; l++) {
-            float frac = ((float)l + 0.5f) / (float)lanes - 0.5f;
-            int bx = cx + (int)(frac * bot_w);
-            char vlbl[8];
-            snprintf(vlbl, sizeof(vlbl), "V%d", l + 1);
-            draw_text(r, bx - 8, hit_y + 10, vlbl, C_DIM, 1);
-        }
-
-        double look = win * 0.5;
-        if (look < 2.0) look = 2.0;
-
-        for (int i = 0; i < gui->score_count; i++) {
-            const ScoreNote *sn = &gui->score_notes[i];
-            if (sn->voice >= lanes) continue;
-            if (sn->end_sec < cur_t - 0.1 || sn->start_sec > cur_t + look) continue;
-
-            double dt_s = sn->start_sec - cur_t;
-            double dt_e = sn->end_sec - cur_t;
-            if (dt_s < 0.0) dt_s = 0.0;
-            if (dt_e > look) dt_e = look;
-
-            float p0 = 1.0f - (float)(dt_s / look); /* 1.0 at hit_y, 0.0 at top_y */
-            float p1 = 1.0f - (float)(dt_e / look);
-            int y_bot = top_y + (int)(p0 * (float)(hit_y - top_y));
-            int y_top = top_y + (int)(p1 * (float)(hit_y - top_y));
-            if (y_bot - y_top < 6) y_top = y_bot - 6;
-
-            float frac = ((float)sn->voice + 0.5f) / (float)lanes - 0.5f;
-            float w_at_p = (float)top_w + p0 * (float)(bot_w - top_w);
-            int nx = cx + (int)(frac * w_at_p);
-            int nw = (int)(w_at_p / (float)lanes) - 4;
-            if (nw < 8) nw = 8;
-
-            bool active = (cur_t >= sn->start_sec && cur_t <= sn->end_sec);
-            Color col = score_note_color(sn, active);
-            fill_rect(r, nx - nw / 2, y_top, nw, y_bot - y_top, col);
-            if (active) {
-                draw_rect(r, nx - nw / 2 - 1, hit_y - 6, nw + 2, 12, (Color){255, 255, 255, 255});
-            }
-        }
+        gui_draw_guitar_hero(r, gui, ax, ay, aw, ah, cur_t, win);
     }
 }
 
@@ -2771,13 +2969,13 @@ void gui_render(GuiState *gui, CliContext *cli) {
     draw_rect(r, 320, 8, 76, 24, doc_running ? C_MAGENTA : C_GREEN);
     draw_text(r, 334, 16, doc_running ? "PAUSE" : "PLAY", C_TEXT, 1);
 
-    /* 4. Mode Switcher + Rack: PLAYER / ANALYSIS / CREATE / RACK */
-    const char *mnames[3] = {"PLAYER", "ANALYSIS", "CREATE"};
-    const int mx_pos[3] = {440, 524, 622};
-    const int mw_val[3] = {78, 92, 78};
-    for (int m = 0; m < 3; m++) {
+    /* 4. Mode Switcher + Rack: VISUAL / PLAYER / ANALYSIS / CREATE / RACK */
+    const char *mnames[4] = {"VISUAL", "PLAYER", "ANALYSIS", "CREATE"};
+    const int mx_pos[4] = {412, 484, 556, 638};
+    const int mw_val[4] = {68, 68, 78, 62};
+    for (int m = 0; m < 4; m++) {
         bool act = ((int)gui->mode == m);
-        Color mc = (m == 0) ? C_GREEN : ((m == 1) ? C_AMBER : C_CYAN);
+        Color mc = (m == 0) ? C_MAGENTA : ((m == 1) ? C_GREEN : ((m == 2) ? C_AMBER : C_CYAN));
         fill_rect(r, mx_pos[m], 8, mw_val[m], 24, act ? (Color){36, 62, 102, 255} : C_BG);
         draw_rect(r, mx_pos[m], 8, mw_val[m], 24, act ? mc : C_BORDER);
         int tx = mx_pos[m] + (mw_val[m] - (int)strlen(mnames[m]) * 8) / 2;
@@ -2839,6 +3037,12 @@ void gui_render(GuiState *gui, CliContext *cli) {
     }
     draw_text(r, 864, 51, tbuf, doc_loaded ? C_AMBER : C_DIM, 1);
 
+    if (gui->mode == GUI_MODE_VISUAL) {
+        /* Visual Player: Full-width Oscilloscope + Full-width Spectrum + Full-width Score Timeline */
+        gui_draw_oscilloscope(r, 16, 76, 1008, 142, &snap, stereo);
+        gui_draw_spectrum(r, gui, 16, 226, 1008, 120, &snap);
+        gui_draw_score_view(r, gui, 16, 354, 1008, 412, doc_elapsed, doc_total);
+    } else {
     /* 2. Top-Left Panel (Mode-Specific: Now Playing / Analysis / Filter Lab) */
     fill_rect(r, 16, 76, 488, 142, C_PANEL);
     draw_rect(r, 16, 76, 488, 142, C_BORDER);
@@ -3108,7 +3312,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
 
     if (gui->mode == GUI_MODE_ANALYSIS) {
         if (gui->analysis_view == 2) {
-            gui_draw_score_view(r, gui, doc_elapsed, doc_total);
+            gui_draw_score_view(r, gui, 16, 228, 1008, 408, doc_elapsed, doc_total);
         } else {
         /* Full-width Tabbed Code Viewer (y=228..636) */
         const int ph = 408, row_h = 14, vis_rows = (ph - 32) / row_h;
@@ -3587,6 +3791,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
     char cmd_disp[220];
     snprintf(cmd_disp, sizeof(cmd_disp), "CMD> %s%s", gui->cmd_input, gui->cmd_focused ? "_" : "");
     draw_text(r, 26, 747, cmd_disp, gui->cmd_focused ? C_TEXT : C_DIM, 1);
+    } /* end !GUI_MODE_VISUAL */
 
     draw_text(r, 16, 774, gui->status_msg, C_AMBER, 1);
 
