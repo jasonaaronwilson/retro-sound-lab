@@ -105,12 +105,11 @@ typedef struct {
     int           analysis_window;
     int           analysis_view; /* 0=RSLAB Script, 1=6502 Assembly, 2=Score */
 
-    /* Score / Piano-Roll & Guitar-Hero timeline cache */
+    /* Score / Piano-Roll timeline cache */
     struct ScoreNote *score_notes;
     int           score_count;
     int           score_voices;
     double        score_window_sec;
-    bool          score_guitar_hero;
 
     /* RSlab time-point register inspector (Analysis -> RslabScript) */
     double        inspect_time_sec;

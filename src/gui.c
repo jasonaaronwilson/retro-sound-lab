@@ -2125,10 +2125,6 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
 
         /* Mode-specific controls */
         if (gui->mode == GUI_MODE_VISUAL) {
-            if (pt_in(mx, my, 730, 358, 118, 18)) {
-                gui->score_guitar_hero = !gui->score_guitar_hero;
-                return true;
-            }
             if (pt_in(mx, my, 856, 358, 26, 18)) {
                 if (gui->score_window_sec > 2.0) gui->score_window_sec *= 0.5;
                 return true;
@@ -2137,7 +2133,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 if (gui->score_window_sec < 64.0) gui->score_window_sec *= 2.0;
                 return true;
             }
-            if (!gui->score_guitar_hero && pt_in(mx, my, 74, 380, 944, 380)) {
+            if (pt_in(mx, my, 74, 380, 944, 380)) {
                 SDL_LockMutex(cli->lock);
                 double cur_t = cli->script->elapsed_sec;
                 double dur = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
@@ -2332,11 +2328,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                     return true;
                 }
             } else if (gui->analysis_view == 2) {
-                /* Score view header controls: PIANO/GUITAR HERO toggle & Zoom -/+ */
-                if (pt_in(mx, my, 730, 232, 118, 18)) {
-                    gui->score_guitar_hero = !gui->score_guitar_hero;
-                    return true;
-                }
+                /* Score view header controls: Zoom -/+ */
                 if (pt_in(mx, my, 856, 232, 26, 18)) {
                     if (gui->score_window_sec > 2.0) gui->score_window_sec *= 0.5;
                     return true;
@@ -2346,7 +2338,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                     return true;
                 }
                 /* Click in Piano-Roll score area -> seek to time */
-                if (!gui->score_guitar_hero && pt_in(mx, my, 74, 254, 944, 376)) {
+                if (pt_in(mx, my, 74, 254, 944, 376)) {
                     SDL_LockMutex(cli->lock);
                     double cur_t = cli->script->elapsed_sec;
                     double dur = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
@@ -2581,75 +2573,6 @@ static Color score_note_color(const ScoreNote *sn, bool active) {
     return vpal[sn->voice % 6];
 }
 
-static void gui_draw_guitar_hero(SDL_Renderer *r, const GuiState *gui, int ax, int ay, int aw, int ah, double cur_t, double win) {
-    if (gui->score_count <= 0) {
-        draw_text(r, ax + 24, ay + 24, "No gated note events captured in current script.", C_DIM, 1);
-        return;
-    }
-    /* Guitar-Hero Perspective Highway (per-voice lanes scrolling down to Hit Bar) */
-    int lanes = gui->score_voices > 0 ? gui->score_voices : 3;
-    if (lanes > 24) lanes = 24;
-    const int hit_y = ay + ah - 32;
-    const int top_y = ay + 18;
-    const int top_w = 560, bot_w = 940;
-    const int cx = ax + aw / 2;
-
-    /* Perspective lane dividers */
-    for (int l = 0; l <= lanes; l++) {
-        float frac = (float)l / (float)lanes - 0.5f;
-        int tx = cx + (int)(frac * top_w);
-        int bx = cx + (int)(frac * bot_w);
-        set_col(r, (l == 0 || l == lanes) ? C_CYAN : (Color){44, 52, 86, 255});
-        SDL_RenderDrawLine(r, tx, top_y, bx, hit_y + 18);
-    }
-
-    /* Glowing Hit Bar */
-    fill_rect(r, cx - bot_w / 2, hit_y - 3, bot_w, 6, (Color){50, 90, 120, 255});
-    draw_rect(r, cx - bot_w / 2, hit_y - 3, bot_w, 6, C_CYAN);
-
-    /* Lane labels at bottom */
-    for (int l = 0; l < lanes; l++) {
-        float frac = ((float)l + 0.5f) / (float)lanes - 0.5f;
-        int bx = cx + (int)(frac * bot_w);
-        char vlbl[8];
-        snprintf(vlbl, sizeof(vlbl), "V%d", l + 1);
-        draw_text(r, bx - 8, hit_y + 10, vlbl, C_DIM, 1);
-    }
-
-    double look = win * 0.5;
-    if (look < 2.0) look = 2.0;
-
-    for (int i = 0; i < gui->score_count; i++) {
-        const ScoreNote *sn = &gui->score_notes[i];
-        if (sn->voice >= lanes) continue;
-        if (sn->end_sec < cur_t - 0.1 || sn->start_sec > cur_t + look) continue;
-
-        double dt_s = sn->start_sec - cur_t;
-        double dt_e = sn->end_sec - cur_t;
-        if (dt_s < 0.0) dt_s = 0.0;
-        if (dt_e > look) dt_e = look;
-
-        float p0 = 1.0f - (float)(dt_s / look); /* 1.0 at hit_y, 0.0 at top_y */
-        float p1 = 1.0f - (float)(dt_e / look);
-        int y_bot = top_y + (int)(p0 * (float)(hit_y - top_y));
-        int y_top = top_y + (int)(p1 * (float)(hit_y - top_y));
-        if (y_bot - y_top < 6) y_top = y_bot - 6;
-
-        float frac = ((float)sn->voice + 0.5f) / (float)lanes - 0.5f;
-        float w_at_p = (float)top_w + p0 * (float)(bot_w - top_w);
-        int nx = cx + (int)(frac * w_at_p);
-        int nw = (int)(w_at_p / (float)lanes) - 4;
-        if (nw < 8) nw = 8;
-
-        bool active = (cur_t >= sn->start_sec && cur_t <= sn->end_sec);
-        Color col = score_note_color(sn, active);
-        fill_rect(r, nx - nw / 2, y_top, nw, y_bot - y_top, col);
-        if (active) {
-            draw_rect(r, nx - nw / 2 - 1, hit_y - 6, nw + 2, 12, (Color){255, 255, 255, 255});
-        }
-    }
-}
-
 static void gui_draw_oscilloscope(SDL_Renderer *r, int px, int py, int pw, int ph, const SoundRack *snap, bool stereo) {
     fill_rect(r, px, py, pw, ph, C_PANEL);
     draw_rect(r, px, py, pw, ph, C_BORDER);
@@ -2803,17 +2726,12 @@ static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, int px, in
 
     double win = gui->score_window_sec > 0.0 ? gui->score_window_sec : 8.0;
     char hdr[128];
-    snprintf(hdr, sizeof(hdr), "SCORE TIMELINE (%s)  [Notes: %d | Voices: %d | Win: %.0fs]",
-             gui->score_guitar_hero ? "GUITAR HERO" : "PIANO ROLL",
+    snprintf(hdr, sizeof(hdr), "SCORE TIMELINE (PIANO ROLL)  [Notes: %d | Voices: %d | Win: %.0fs]",
              gui->score_count, gui->score_voices, win);
     draw_text(r, px + 8, py + 8, hdr, C_GREEN, 1);
 
-    /* Mode toggle & Zoom controls in header */
+    /* Zoom controls in header */
     int hy = py + 4;
-    fill_rect(r, 730, hy, 118, 18, C_ACCENT);
-    draw_rect(r, 730, hy, 118, 18, C_CYAN);
-    draw_text(r, 740, hy + 5, gui->score_guitar_hero ? "MODE: GUITAR" : "MODE: PIANO", C_TEXT, 1);
-
     fill_rect(r, 856, hy, 26, 18, C_ACCENT); draw_rect(r, 856, hy, 26, 18, C_BORDER);
     draw_text(r, 865, hy + 5, "-", C_TEXT, 1);
     char zbuf[20];
@@ -2832,9 +2750,8 @@ static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, int px, in
 
     static const char *const nnames[12] = {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
 
-    if (!gui->score_guitar_hero) {
-        /* Piano-Roll / Staff Score View */
-        const int gx = 74, gw = 944;
+    /* Piano-Roll / Staff Score View */
+    const int gx = 74, gw = 944;
         const int midi_min = 30, midi_max = 96; /* F#1 .. C7 */
         const int span = midi_max - midi_min + 1;
 
@@ -2907,9 +2824,6 @@ static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, int px, in
             SDL_RenderDrawLine(r, px_play, ay, px_play, ay + ah);
             SDL_RenderDrawLine(r, px_play + 1, ay, px_play + 1, ay + ah);
         }
-    } else {
-        gui_draw_guitar_hero(r, gui, ax, ay, aw, ah, cur_t, win);
-    }
 }
 
 void gui_render(GuiState *gui, CliContext *cli) {
