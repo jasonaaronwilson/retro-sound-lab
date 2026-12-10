@@ -943,6 +943,8 @@ static void gui_toggle_play_pause(GuiState *gui, CliContext *cli) {
         cli->script->running = !cli->script->running;
         if (!cli->script->running) {
             rack_silence_all(cli->rack);
+        } else {
+            script_seek(cli->script, cli->rack, cli->script->elapsed_sec);
         }
     }
     bool playing = cli->script->running;

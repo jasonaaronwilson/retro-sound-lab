@@ -129,12 +129,16 @@ static bool parse_atom_value(const char *s, BitfieldId field, uint32_t *out, dou
     }
 
     char *end = NULL;
-    if (field == BF_FREQ_HZ) {
-        double hz = strtod(s, &end);
-        if (end != s && (*end == '\0' || strcasecmp(end, "hz") == 0)) {
-            *out_hz = hz;
+    if (field == BF_FREQ_HZ || field == BF_VIB_RATE || field == BF_VIB_DEPTH || field == BF_VIB_DELAY) {
+        double fval = strtod(s, &end);
+        bool ok_unit = (*end == '\0');
+        if (!ok_unit && field == BF_FREQ_HZ && strcasecmp(end, "hz") == 0) ok_unit = true;
+        if (!ok_unit && field == BF_VIB_RATE && strcasecmp(end, "hz") == 0) ok_unit = true;
+        if (!ok_unit && field == BF_VIB_DELAY && strcasecmp(end, "ms") == 0) ok_unit = true;
+        if (end != s && ok_unit) {
+            *out_hz = fval;
             *out_is_hz = true;
-            *out = (uint32_t)hz;
+            *out = (uint32_t)(fval >= 0.0 ? fval : 0.0);
             return true;
         }
         return false;
@@ -231,6 +235,9 @@ static bool lookup_bitfield(const char *name, BitfieldId *out_id, int *out_voice
             if (strcasecmp(sub, "release") == 0) { *out_id = BF_RELEASE; return true; }
             if (strcasecmp(sub, "pan") == 0) { *out_id = BF_PAN; return true; }
             if (strcasecmp(sub, "filter") == 0) { *out_id = BF_VOICE_FILT; return true; }
+            if (strcasecmp(sub, "virt_vib_rate") == 0) { *out_id = BF_VIB_RATE; return true; }
+            if (strcasecmp(sub, "virt_vib_depth") == 0) { *out_id = BF_VIB_DEPTH; return true; }
+            if (strcasecmp(sub, "virt_vib_delay") == 0) { *out_id = BF_VIB_DELAY; return true; }
             if (strcasecmp(sub, "algo") == 0) { *out_id = BF_ALGO; return true; }
             if (strcasecmp(sub, "fb") == 0 || strcasecmp(sub, "feedback") == 0) { *out_id = BF_FEEDBACK; return true; }
             return false;
@@ -276,6 +283,8 @@ static bool parse_chip_route(const char *s, ChipRoute *out) {
     }
     return false;
 }
+
+static void script_apply_assign_ex(RslabScript *sc, SoundRack *rack, const ScriptAssign *a);
 
 void script_apply_assign(SoundRack *rack, const ScriptAssign *a) {
     uint32_t v = a->value;
@@ -614,7 +623,7 @@ static bool parse_assignment(const char **pp, RslabScript *sc, SoundRack *rack, 
             if (sc->setup_count < 64) {
                 sc->setup[sc->setup_count++] = a;
             }
-            if (rack) script_apply_assign(rack, &a);
+            if (rack) script_apply_assign_ex(sc, rack, &a);
         }
     }
 
@@ -822,6 +831,36 @@ bool script_load_file(RslabScript *sc, SoundRack *rack, const char *path, char *
     return ok;
 }
 
+static void script_apply_assign_ex(RslabScript *sc, SoundRack *rack, const ScriptAssign *a) {
+    if (sc && a->voice >= 0 && a->voice < 24) {
+        ScriptVoiceVib *vb = &sc->vib[a->voice];
+        if (a->field == BF_FREQ || a->field == BF_FREQ_HZ) {
+            if (a->is_hz) {
+                vb->base_hz = a->fvalue;
+            } else {
+                vb->base_hz = ((double)a->value * SID_CLOCK_PAL) / 16777216.0;
+            }
+        } else if (a->field == BF_GATE) {
+            bool on = (a->value != 0);
+            if (on && !vb->gate_on) vb->gate_time = 0.0;
+            vb->gate_on = on;
+        } else if (a->field == BF_VIB_RATE) {
+            vb->vib_rate = a->fvalue < 0.0 ? 0.0 : (a->fvalue > 50.0 ? 50.0 : a->fvalue);
+            return;
+        } else if (a->field == BF_VIB_DEPTH) {
+            vb->vib_depth = a->fvalue < 0.0 ? 0.0 : (a->fvalue > 1200.0 ? 1200.0 : a->fvalue);
+            if (vb->vib_depth == 0.0 && vb->base_hz > 0.0) {
+                rack_set_voice_freq_hz(rack, a->voice, vb->base_hz);
+            }
+            return;
+        } else if (a->field == BF_VIB_DELAY) {
+            vb->vib_delay = a->fvalue < 0.0 ? 0.0 : a->fvalue;
+            return;
+        }
+    }
+    script_apply_assign(rack, a);
+}
+
 void script_tick(RslabScript *sc, SoundRack *rack, double dt) {
     if (!sc->running || sc->num_blocks == 0) return;
 
@@ -861,7 +900,28 @@ void script_tick(RslabScript *sc, SoundRack *rack, double dt) {
 
         if (fire) {
             for (int a = 0; a < blk->num_assigns; a++) {
-                script_apply_assign(rack, &blk->assigns[a]);
+                script_apply_assign_ex(sc, rack, &blk->assigns[a]);
+            }
+        }
+    }
+
+    int tv = rack_total_voices(rack);
+    if (tv > 24) tv = 24;
+    for (int v = 0; v < tv; v++) {
+        ScriptVoiceVib *vb = &sc->vib[v];
+        if (vb->gate_on) vb->gate_time += dt;
+        if (vb->vib_depth > 0.0 && vb->base_hz > 0.0 && vb->gate_on) {
+            double rate = (vb->vib_rate > 0.0) ? vb->vib_rate : 5.5;
+            double delay_sec = vb->vib_delay / 1000.0;
+            double env = 1.0;
+            if (delay_sec > 0.0) {
+                if (vb->gate_time < delay_sec) env = 0.0;
+                else if (vb->gate_time < delay_sec + 0.15) env = (vb->gate_time - delay_sec) / 0.15;
+            }
+            if (env > 0.0) {
+                double cents = vb->vib_depth * env * sin(6.28318530717958647692 * rate * vb->gate_time);
+                double mod_hz = vb->base_hz * pow(2.0, cents / 1200.0);
+                rack_set_voice_freq_hz(rack, v, mod_hz);
             }
         }
     }
@@ -909,8 +969,9 @@ void script_seek(RslabScript *sc, SoundRack *rack, double target_sec) {
     for (int v = 0; v < tv; v++) {
         rack_set_voice_gate(rack, v, false);
     }
+    memset(sc->vib, 0, sizeof(sc->vib));
     for (int i = 0; i < sc->setup_count; i++) {
-        script_apply_assign(rack, &sc->setup[i]);
+        script_apply_assign_ex(sc, rack, &sc->setup[i]);
     }
 
     script_reset_playback(sc);
@@ -925,13 +986,13 @@ void script_seek(RslabScript *sc, SoundRack *rack, double target_sec) {
             if (target_sec >= trig_sec) {
                 blk->fired = true;
                 for (int a = 0; a < blk->num_assigns; a++) {
-                    script_apply_assign(rack, &blk->assigns[a]);
+                    script_apply_assign_ex(sc, rack, &blk->assigns[a]);
                 }
             }
         } else if (blk->trig_type == TRIG_EVERY && trig_sec > 0.0) {
             while (blk->next_fire_sec <= target_sec) {
                 for (int a = 0; a < blk->num_assigns; a++) {
-                    script_apply_assign(rack, &blk->assigns[a]);
+                    script_apply_assign_ex(sc, rack, &blk->assigns[a]);
                 }
                 blk->next_fire_sec += trig_sec;
             }
@@ -1070,6 +1131,9 @@ static void write_assign_rslab(FILE *f, const ScriptAssign *a) {
         case BF_RELEASE:       fprintf(f, "v%d.release = %u;", vn, v); break;
         case BF_PAN:           fprintf(f, "v%d.pan = %u;", vn, v); break;
         case BF_VOICE_FILT:    fprintf(f, "v%d.filter = %s;", vn, v ? "ON" : "OFF"); break;
+        case BF_VIB_RATE:      fprintf(f, "v%d.virt_vib_rate = %.2f;", vn, a->fvalue); break;
+        case BF_VIB_DEPTH:     fprintf(f, "v%d.virt_vib_depth = %.2f;", vn, a->fvalue); break;
+        case BF_VIB_DELAY:     fprintf(f, "v%d.virt_vib_delay = %.1f;", vn, a->fvalue); break;
         case BF_ALGO:          fprintf(f, "v%d.algo = %u;", vn, v); break;
         case BF_FEEDBACK:      fprintf(f, "v%d.fb = %u;", vn, v); break;
         default: break;

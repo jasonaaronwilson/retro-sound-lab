@@ -1,0 +1,63 @@
+// Vibrato Test Composition
+// Demonstrates per-voice cycle/sample-accurate LFO vibrato:
+//   v1: Lead voice with delayed vibrato (virt_vib_rate=5.5Hz, virt_vib_depth=28 cents, virt_vib_delay=140ms)
+//   v2: Clean triangle bass (no vibrato)
+//   v3: Pad voice with slow subtle vibrato (virt_vib_rate=3.2Hz, virt_vib_depth=12 cents)
+
+chip = SID;
+
+bpm = 84;
+loop_beats = 16;
+vol = 12;
+stereo = STEREO_ON;
+
+// v1: Singing Lead (Delayed Vibrato)
+v1.wave = PULSE; v1.pw = $0780; v1.pan = PAN_CENTER;
+v1.attack = ATK_FAST; v1.decay = DEC_MED; v1.sustain = 12; v1.release = REL_MED;
+v1.virt_vib_rate = 5.5; v1.virt_vib_depth = 28; v1.virt_vib_delay = 140;
+
+// v2: Clean Sub-Bass (No Vibrato)
+v2.wave = TRI; v2.pan = PAN_CENTER;
+v2.attack = ATK_FAST; v2.decay = DEC_SLOW; v2.sustain = 10; v2.release = REL_MED;
+
+// v3: Slow Shimmer Harmony (Immediate Subtle Vibrato)
+v3.wave = TRI; v3.pan = PAN_LEFT;
+v3.attack = ATK_MED; v3.decay = DEC_SLOW; v3.sustain = 7; v3.release = REL_MED;
+v3.virt_vib_rate = 3.2; v3.virt_vib_depth = 12; v3.virt_vib_delay = 0;
+
+beat(0) {
+    v1.freq = A4; v1.gate = ON;
+    v2.freq = A2; v2.gate = ON;
+    v3.freq = E4; v3.gate = ON;
+}
+beat(2) {
+    v1.freq = C5;
+    v3.freq = A4;
+}
+beat(4) {
+    v1.freq = E5;
+    v2.freq = F2;
+    v3.freq = C5;
+}
+beat(7) {
+    v1.freq = D5;
+}
+beat(8) {
+    v1.freq = C5;
+    v2.freq = G2;
+    v3.freq = B4;
+}
+beat(10) {
+    v1.freq = B4;
+    v3.freq = G4;
+}
+beat(12) {
+    // Wider expressive vibrato on final held tonic note
+    v1.virt_vib_rate = 6.0; v1.virt_vib_depth = 36; v1.virt_vib_delay = 80;
+    v1.freq = A4;
+    v2.freq = A2;
+    v3.freq = E4;
+}
+beat(16) - milli(30) {
+    v1.gate = OFF; v2.gate = OFF; v3.gate = OFF;
+}

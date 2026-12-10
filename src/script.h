@@ -50,6 +50,10 @@ typedef enum {
     BF_RELEASE,
     BF_PAN,
     BF_VOICE_FILT,
+    /* Per-voice vibrato (v = 0..23) */
+    BF_VIB_RATE,
+    BF_VIB_DEPTH,
+    BF_VIB_DELAY,
     /* YM2612 / YM2608 FM extras */
     BF_ALGO,
     BF_FEEDBACK,
@@ -60,6 +64,15 @@ typedef enum {
     BF_LOOP_MILLI,
     BF_LOOP_CYCLES
 } BitfieldId;
+
+typedef struct {
+    double base_hz;      /* last commanded base pitch in Hz */
+    double vib_rate;     /* LFO frequency in Hz (default 5.5 if depth > 0) */
+    double vib_depth;    /* depth in cents (0 = off) */
+    double vib_delay;    /* delay in ms after gate=ON before vibrato swells in */
+    double gate_time;    /* elapsed seconds since last gate=ON */
+    bool   gate_on;      /* current gate state tracked by script */
+} ScriptVoiceVib;
 
 typedef struct {
     BitfieldId field;
@@ -113,6 +126,7 @@ typedef struct {
     bool          sid_is_ntsc;
     char         *sid_header_report;
     char          sid_warning[256];
+    ScriptVoiceVib vib[24];
 } RslabScript;
 
 void script_init(RslabScript *sc);
