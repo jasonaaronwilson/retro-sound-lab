@@ -92,13 +92,13 @@ static bool pt_in(int px, int py, int x, int y, int w, int h) {
 
 static void cmd_log_push(GuiState *gui, const char *msg) {
     if (!msg || !msg[0]) return;
-    if (gui->cmd_log_count < 5) {
+    if (gui->cmd_log_count < 32) {
         snprintf(gui->cmd_log[gui->cmd_log_count++], 120, "%s", msg);
     } else {
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 31; i++) {
             memcpy(gui->cmd_log[i], gui->cmd_log[i + 1], 120);
         }
-        snprintf(gui->cmd_log[4], 120, "%s", msg);
+        snprintf(gui->cmd_log[31], 120, "%s", msg);
     }
 }
 
@@ -1947,6 +1947,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
 
         if (gui->mode != GUI_MODE_VISUAL &&
             (sym == SDLK_RETURN || sym == SDLK_SLASH || sym == SDLK_COLON || sym == SDLK_TAB)) {
+            gui->mode = GUI_MODE_CONSOLE;
             gui->cmd_focused = true;
             return true;
         }
@@ -1962,10 +1963,11 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (sym == SDLK_F1) { gui->active_voice = gui->voice_bank * 3 + 0; return true; }
         if (sym == SDLK_F2) { gui->active_voice = gui->voice_bank * 3 + 1; return true; }
         if (sym == SDLK_F3) { gui->active_voice = gui->voice_bank * 3 + 2; return true; }
-        if (sym == SDLK_F4) { gui->mode = GUI_MODE_VISUAL; return true; }
-        if (sym == SDLK_F5) { gui->mode = GUI_MODE_PLAYER; return true; }
-        if (sym == SDLK_F6) { gui->mode = GUI_MODE_ANALYSIS; return true; }
-        if (sym == SDLK_F7) { gui->mode = GUI_MODE_CREATE; return true; }
+        if (sym == SDLK_F4) { gui->mode = GUI_MODE_VISUAL; gui->cmd_focused = false; return true; }
+        if (sym == SDLK_F5) { gui->mode = GUI_MODE_PLAYER; gui->cmd_focused = false; return true; }
+        if (sym == SDLK_F6) { gui->mode = GUI_MODE_ANALYSIS; gui->cmd_focused = false; return true; }
+        if (sym == SDLK_F7) { gui->mode = GUI_MODE_CREATE; gui->cmd_focused = false; return true; }
+        if (sym == SDLK_F8) { gui->mode = GUI_MODE_CONSOLE; gui->cmd_focused = true; return true; }
     }
 
     if (ev->type == SDL_MOUSEWHEEL) {
@@ -2075,7 +2077,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
     if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
         int mx = ev->button.x, my = ev->button.y;
 
-        gui->cmd_focused = (gui->mode != GUI_MODE_VISUAL) && pt_in(mx, my, 16, 646, 1008, 120);
+        gui->cmd_focused = (gui->mode == GUI_MODE_CONSOLE) && pt_in(mx, my, 16, 76, 1008, 690);
 
         /* Scrubber bar */
         if (pt_in(mx, my, 370, 42, 480, 26)) {
@@ -2108,12 +2110,13 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        /* 4. Workspace Mode Switcher + Rack: VISUAL / PLAYER / ANALYSIS / CREATE / RACK */
-        if (pt_in(mx, my, 412, 8, 68, 24)) { gui->mode = GUI_MODE_VISUAL; gui->cmd_focused = false; return true; }
-        if (pt_in(mx, my, 484, 8, 68, 24)) { gui->mode = GUI_MODE_PLAYER; return true; }
-        if (pt_in(mx, my, 556, 8, 78, 24)) { gui->mode = GUI_MODE_ANALYSIS; return true; }
-        if (pt_in(mx, my, 638, 8, 62, 24)) { gui->mode = GUI_MODE_CREATE; return true; }
-        if (pt_in(mx, my, 706, 8, 64, 24)) { gui->rack_dialog_open = true; return true; }
+        /* 4. Workspace Mode Switcher + Rack: VISUAL / PLAYER / ANALYSIS / CREATE / CONSOLE / RACK */
+        if (pt_in(mx, my, 412, 8, 64, 24)) { gui->mode = GUI_MODE_VISUAL; gui->cmd_focused = false; return true; }
+        if (pt_in(mx, my, 480, 8, 64, 24)) { gui->mode = GUI_MODE_PLAYER; gui->cmd_focused = false; return true; }
+        if (pt_in(mx, my, 548, 8, 76, 24)) { gui->mode = GUI_MODE_ANALYSIS; gui->cmd_focused = false; return true; }
+        if (pt_in(mx, my, 628, 8, 64, 24)) { gui->mode = GUI_MODE_CREATE; gui->cmd_focused = false; return true; }
+        if (pt_in(mx, my, 696, 8, 72, 24)) { gui->mode = GUI_MODE_CONSOLE; gui->cmd_focused = true; return true; }
+        if (pt_in(mx, my, 774, 8, 60, 24)) { gui->rack_dialog_open = true; return true; }
 
         /* Vol - / + */
         if (pt_in(mx, my, 960, 8, 24, 24)) {
@@ -2134,6 +2137,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
 
         /* Mode-specific controls */
+        if (gui->mode == GUI_MODE_CONSOLE) return true;
         if (gui->mode == GUI_MODE_VISUAL) {
             if (pt_in(mx, my, 520, 76, 504, 142)) {
                 SDL_LockMutex(cli->lock);
@@ -2980,13 +2984,13 @@ void gui_render(GuiState *gui, CliContext *cli) {
     draw_rect(r, 320, 8, 76, 24, doc_running ? C_MAGENTA : C_GREEN);
     draw_text(r, 334, 16, doc_running ? "PAUSE" : "PLAY", C_TEXT, 1);
 
-    /* 4. Mode Switcher + Rack: VISUAL / PLAYER / ANALYSIS / CREATE / RACK */
-    const char *mnames[4] = {"VISUAL", "PLAYER", "ANALYSIS", "CREATE"};
-    const int mx_pos[4] = {412, 484, 556, 638};
-    const int mw_val[4] = {68, 68, 78, 62};
-    for (int m = 0; m < 4; m++) {
+    /* 4. Mode Switcher + Rack: VISUAL / PLAYER / ANALYSIS / CREATE / CONSOLE / RACK */
+    const char *mnames[5] = {"VISUAL", "PLAYER", "ANALYSIS", "CREATE", "CONSOLE"};
+    const int mx_pos[5] = {412, 480, 548, 628, 696};
+    const int mw_val[5] = {64, 64, 76, 64, 72};
+    for (int m = 0; m < 5; m++) {
         bool act = ((int)gui->mode == m);
-        Color mc = (m == 0) ? C_MAGENTA : ((m == 1) ? C_GREEN : ((m == 2) ? C_AMBER : C_CYAN));
+        Color mc = (m == 0) ? C_MAGENTA : ((m == 1) ? C_GREEN : ((m == 2) ? C_AMBER : ((m == 3) ? C_CYAN : C_TEXT)));
         fill_rect(r, mx_pos[m], 8, mw_val[m], 24, act ? (Color){36, 62, 102, 255} : C_BG);
         draw_rect(r, mx_pos[m], 8, mw_val[m], 24, act ? mc : C_BORDER);
         int tx = mx_pos[m] + (mw_val[m] - (int)strlen(mnames[m]) * 8) / 2;
@@ -2995,9 +2999,9 @@ void gui_render(GuiState *gui, CliContext *cli) {
             fill_rect(r, tx, 25, (int)strlen(mnames[m]) * 8, 2, mc);
         }
     }
-    fill_rect(r, 706, 8, 64, 24, C_ACCENT);
-    draw_rect(r, 706, 8, 64, 24, C_CYAN);
-    draw_text(r, 722, 16, "RACK", C_CYAN, 1);
+    fill_rect(r, 774, 8, 60, 24, C_ACCENT);
+    draw_rect(r, 774, 8, 60, 24, C_CYAN);
+    draw_text(r, 788, 16, "RACK", C_CYAN, 1);
 
     /* Volume */
     char vbuf[24];
@@ -3050,6 +3054,24 @@ void gui_render(GuiState *gui, CliContext *cli) {
         gui_draw_visual_voices(r, 520, 76, 504, 142, &snap, total_v);
         gui_draw_spectrum(r, gui, 16, 226, 1008, 120, &snap);
         gui_draw_score_view(r, gui, 16, 354, 1008, 412, doc_elapsed, doc_total);
+    } else if (gui->mode == GUI_MODE_CONSOLE) {
+        /* Dedicated Full-Screen CMD Console (y=76..766) */
+        fill_rect(r, 16, 76, 1008, 690, C_PANEL);
+        draw_rect(r, 16, 76, 1008, 690, gui->cmd_focused ? C_CYAN : C_BORDER);
+        draw_text(r, 24, 86, "CMD CONSOLE  [Type commands or inline RSLAB Script statements, press Enter]", C_CYAN, 1);
+
+        fill_rect(r, 22, 106, 996, 616, C_BG);
+        draw_rect(r, 22, 106, 996, 616, C_BORDER);
+        for (int i = 0; i < gui->cmd_log_count && i < 32; i++) {
+            Color lc = (gui->cmd_log[i][0] == '>') ? C_CYAN : C_TEXT;
+            draw_text(r, 30, 114 + i * 18, gui->cmd_log[i], lc, 1);
+        }
+
+        fill_rect(r, 22, 732, 996, 26, C_BG);
+        draw_rect(r, 22, 732, 996, 26, gui->cmd_focused ? C_CYAN : C_BORDER);
+        char cmd_disp[220];
+        snprintf(cmd_disp, sizeof(cmd_disp), "CMD> %s%s", gui->cmd_input, gui->cmd_focused ? "_" : "");
+        draw_text(r, 30, 741, cmd_disp, gui->cmd_focused ? C_TEXT : C_DIM, 1);
     } else {
     /* 2. Top-Left Panel (Mode-Specific: Now Playing / Analysis / Filter Lab) */
     fill_rect(r, 16, 76, 488, 142, C_PANEL);
@@ -3784,22 +3806,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
     } /* end PLAYER bottom */
     } /* end !ANALYSIS */
 
-    /* 7. CMD Console Window (y=646..766, h=120) & Status */
-    fill_rect(r, 16, 646, 1008, 120, C_PANEL);
-    draw_rect(r, 16, 646, 1008, 120, gui->cmd_focused ? C_CYAN : C_BORDER);
-    draw_text(r, 24, 653, "CMD CONSOLE  [Click or press Enter / Tab to type]", C_DIM, 1);
-
-    for (int i = 0; i < gui->cmd_log_count && i < 5; i++) {
-        Color lc = (gui->cmd_log[i][0] == '>') ? C_CYAN : C_TEXT;
-        draw_text(r, 24, 670 + i * 14, gui->cmd_log[i], lc, 1);
-    }
-
-    fill_rect(r, 20, 740, 1000, 22, C_BG);
-    draw_rect(r, 20, 740, 1000, 22, gui->cmd_focused ? C_CYAN : C_BORDER);
-    char cmd_disp[220];
-    snprintf(cmd_disp, sizeof(cmd_disp), "CMD> %s%s", gui->cmd_input, gui->cmd_focused ? "_" : "");
-    draw_text(r, 26, 747, cmd_disp, gui->cmd_focused ? C_TEXT : C_DIM, 1);
-    } /* end !GUI_MODE_VISUAL */
+    } /* end !VISUAL/!CONSOLE */
 
     draw_text(r, 16, 774, gui->status_msg, C_AMBER, 1);
 

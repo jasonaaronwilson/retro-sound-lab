@@ -11,7 +11,8 @@ typedef enum {
     GUI_MODE_VISUAL = 0,
     GUI_MODE_PLAYER,
     GUI_MODE_ANALYSIS,
-    GUI_MODE_CREATE
+    GUI_MODE_CREATE,
+    GUI_MODE_CONSOLE
 } GuiMode;
 
 typedef struct {
@@ -25,7 +26,7 @@ typedef struct {
     bool cmd_focused;
     char cmd_input[200];
     int  cmd_cursor;
-    char cmd_log[5][120];
+    char cmd_log[32][120];
     int  cmd_log_count;
     char status_msg[200];
 
