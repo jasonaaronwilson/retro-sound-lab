@@ -2114,10 +2114,6 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (pt_in(mx, my, 556, 8, 78, 24)) { gui->mode = GUI_MODE_ANALYSIS; return true; }
         if (pt_in(mx, my, 638, 8, 62, 24)) { gui->mode = GUI_MODE_CREATE; return true; }
         if (pt_in(mx, my, 706, 8, 64, 24)) { gui->rack_dialog_open = true; return true; }
-        if (pt_in(mx, my, 778, 8, 74, 24)) {
-            gui_open_voice_editor(gui, cli, gui->active_voice);
-            return true;
-        }
 
         /* Vol - / + */
         if (pt_in(mx, my, 960, 8, 24, 24)) {
@@ -2142,17 +2138,25 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             if (pt_in(mx, my, 520, 76, 504, 142)) {
                 SDL_LockMutex(cli->lock);
                 int tv = rack_total_voices(cli->rack);
+                int clicked_gv = -1;
                 for (int gv = 0; gv < tv; gv++) {
                     int bx, by, cw, ch;
                     gui_visual_voice_rect(520, 76, 504, 142, tv, gv, &bx, &by, &cw, &ch);
+                    if (!pt_in(mx, my, bx, by, cw, ch)) continue;
                     if (pt_in(mx, my, bx + cw - 22, by, 22, ch)) {
                         bool m = !rack_is_voice_muted(cli->rack, gv);
                         rack_set_voice_muted(cli->rack, gv, m);
                         snprintf(gui->status_msg, sizeof(gui->status_msg), "Voice %d %s", gv + 1, m ? "MUTED" : "UNMUTED");
-                        break;
+                    } else {
+                        clicked_gv = gv;
                     }
+                    break;
                 }
                 SDL_UnlockMutex(cli->lock);
+                if (clicked_gv >= 0) {
+                    gui->active_voice = clicked_gv;
+                    gui_open_voice_editor(gui, cli, clicked_gv);
+                }
                 return true;
             }
             if (pt_in(mx, my, 856, 358, 26, 18)) {
@@ -2994,10 +2998,6 @@ void gui_render(GuiState *gui, CliContext *cli) {
     fill_rect(r, 706, 8, 64, 24, C_ACCENT);
     draw_rect(r, 706, 8, 64, 24, C_CYAN);
     draw_text(r, 722, 16, "RACK", C_CYAN, 1);
-
-    fill_rect(r, 778, 8, 74, 24, gui->voice_dialog_open ? (Color){36, 62, 102, 255} : C_ACCENT);
-    draw_rect(r, 778, 8, 74, 24, C_GREEN);
-    draw_text(r, 791, 16, "VOICES", C_GREEN, 1);
 
     /* Volume */
     char vbuf[24];
