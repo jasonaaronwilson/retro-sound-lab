@@ -104,7 +104,53 @@ none are set, duration is `max_block_time + 0.5s`.
 
 ---
 
-## 6. Timed Blocks (`beat`, `milli`, `cycle`, `every`)
+## 6. Virtualized Features (`virt_*`)
+
+All engine-computed modulation shorthands are prefixed with `virt_` so you can easily distinguish them from direct hardware register writes. Aside from stereo `PAN` (which targets `SID+`), these features modulate real MOS 6581/8580 registers (`FREQ`, `PW`, `WAVE`, `CUTOFF`, `VOL`) and are designed to be unrollable or compiled to 6502 routines.
+
+### Per-Voice Vibrato & Micro-Detune
+
+| Field | Values / Units | Description |
+|---|---|---|
+| `vN.virt_vib_rate` | `0..50` (Hz, e.g. `5.5`) | Vibrato LFO rate in Hz (defaults to `5.5` Hz when depth > 0) |
+| `vN.virt_vib_depth` | `0..1200` (cents) | Pitch modulation depth in cents (`0` = off) |
+| `vN.virt_vib_delay` | `ms` (e.g. `140`) | Delay after `gate = ON` before vibrato ramps in over 150 ms |
+| `vN.virt_detune` | `-1200..1200` (cents) | Static micro-detune in cents (combines with vibrato & pitch LFO) |
+
+### Per-Voice Sub-Frame Attack Transients
+
+| Field | Values / Units | Description |
+|---|---|---|
+| `vN.virt_transient_wave` | `NOISE`, `SAW`, `PULSE`, `TRI`, `OFF` | Temporary waveform engaged immediately on `gate = ON` |
+| `vN.virt_transient_ms` | `0..500` (ms, default `6.0`) | Duration in ms before switching to the voice's main `wave` |
+
+### Per-Voice & Global LFOs
+
+| Field | Values / Units | Description |
+|---|---|---|
+| `vN.virt_lfo_target` | `PW`, `PAN`, `FREQ`, `OFF` | Per-voice modulation target |
+| `vN.virt_lfo_rate` | `0..50` (Hz, default `2.0`) | Per-voice LFO rate in Hz |
+| `vN.virt_lfo_depth` | Units depend on target | `PW`: 12-bit PW offset; `PAN`: 0..127 pan offset; `FREQ`: cents |
+| `virt_lfo_target` | `CUTOFF`, `VOL`, `OFF` | Global modulation target (SID filter cutoff or master volume) |
+| `virt_lfo_rate` | `0..50` (Hz, default `0.5`) | Global LFO rate in Hz |
+| `virt_lfo_depth` | Units depend on target | `CUTOFF`: 11-bit cutoff offset (`0..1023`); `VOL`: `0..7` |
+
+### Global SID Filter ADSR Envelope
+
+| Field | Values / Units | Description |
+|---|---|---|
+| `virt_filter_env_attack` | `ms` | Attack time from base `filter.cutoff` to peak |
+| `virt_filter_env_decay` | `ms` (default `200`) | Decay time from peak to sustain level |
+| `virt_filter_env_sustain` | `0%..100%` or `0.0..1.0` | Sustain fraction of envelope depth |
+| `virt_filter_env_release` | `ms` (default `120`) | Release time back to base `filter.cutoff` on `gate = OFF` |
+| `virt_filter_env_depth` | `-2047..2047` | Cutoff sweep depth in 11-bit SID cutoff units (`0` = off) |
+| `virt_filter_env_trig` | `ANY`, `V1`, `V2`, `V3` | Which voice's `gate` triggers the filter envelope (`ANY` = routed voices) |
+
+See [vibrato_test.rslab](examples/vibrato_test.rslab), [lfo_synth_demo.rslab](examples/lfo_synth_demo.rslab), [transient_demo.rslab](examples/transient_demo.rslab), [filter_env_demo.rslab](examples/filter_env_demo.rslab), and [detune_demo.rslab](examples/detune_demo.rslab) for working examples.
+
+---
+
+## 7. Timed Blocks (`beat`, `milli`, `cycle`, `every`)
 
 Timed blocks execute assignments when the script clock reaches the target time:
 
@@ -127,7 +173,7 @@ $$\text{time\_sec} = \text{beats} \cdot \frac{60}{\text{bpm}} + \frac{\text{mill
 
 ---
 
-## 7. Cycle-Exact `.sid` Conversion Model
+## 8. Cycle-Exact `.sid` Conversion Model
 
 When importing a `.sid` file (with `RSLAB_SAMPLE_FRAMES` unset),
 **Retro Sound Lab** emulates the 6502 `init` and `play` routines and
@@ -144,7 +190,7 @@ stream:
 
 ---
 
-## 8. Exporting `.rslab` to `.sid` (Current & TBD)
+## 9. Exporting `.rslab` to `.sid` (Current & TBD)
 
 ### Current PSID v2 Exporter
 
@@ -177,7 +223,7 @@ Bridging that gap will likely require a compact bytecode VM in 6502 assembly:
 
 ---
 
-## 9. Comparing `.rslab` (`RSLAB Script`) to Standard MIDI Formats
+## 10. Comparing `.rslab` (`RSLAB Script`) to Standard MIDI Formats
 
 Standard MIDI Files (`.mid` / `.smf`) come in three common
 layouts—**SMF Type 0** (all channels merged into one track), **SMF
