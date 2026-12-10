@@ -2110,13 +2110,12 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
 
-        /* 4. Workspace Mode Switcher + Rack: VISUAL / PLAYER / ANALYSIS / CREATE / CONSOLE / RACK */
-        if (pt_in(mx, my, 412, 8, 64, 24)) { gui->mode = GUI_MODE_VISUAL; gui->cmd_focused = false; return true; }
-        if (pt_in(mx, my, 480, 8, 64, 24)) { gui->mode = GUI_MODE_PLAYER; gui->cmd_focused = false; return true; }
-        if (pt_in(mx, my, 548, 8, 76, 24)) { gui->mode = GUI_MODE_ANALYSIS; gui->cmd_focused = false; return true; }
-        if (pt_in(mx, my, 628, 8, 64, 24)) { gui->mode = GUI_MODE_CREATE; gui->cmd_focused = false; return true; }
-        if (pt_in(mx, my, 696, 8, 72, 24)) { gui->mode = GUI_MODE_CONSOLE; gui->cmd_focused = true; return true; }
-        if (pt_in(mx, my, 774, 8, 60, 24)) { gui->rack_dialog_open = true; return true; }
+        /* 4. Workspace Mode Switcher + Rack: VISUAL / PLAYER / ANALYSIS / CONSOLE / RACK */
+        if (pt_in(mx, my, 412, 8, 72, 24)) { gui->mode = GUI_MODE_VISUAL; gui->cmd_focused = false; return true; }
+        if (pt_in(mx, my, 490, 8, 72, 24)) { gui->mode = GUI_MODE_PLAYER; gui->cmd_focused = false; return true; }
+        if (pt_in(mx, my, 568, 8, 84, 24)) { gui->mode = GUI_MODE_ANALYSIS; gui->cmd_focused = false; return true; }
+        if (pt_in(mx, my, 658, 8, 78, 24)) { gui->mode = GUI_MODE_CONSOLE; gui->cmd_focused = true; return true; }
+        if (pt_in(mx, my, 742, 8, 68, 24)) { gui->rack_dialog_open = true; return true; }
 
         /* Vol - / + */
         if (pt_in(mx, my, 960, 8, 24, 24)) {
@@ -2984,13 +2983,14 @@ void gui_render(GuiState *gui, CliContext *cli) {
     draw_rect(r, 320, 8, 76, 24, doc_running ? C_MAGENTA : C_GREEN);
     draw_text(r, 334, 16, doc_running ? "PAUSE" : "PLAY", C_TEXT, 1);
 
-    /* 4. Mode Switcher + Rack: VISUAL / PLAYER / ANALYSIS / CREATE / CONSOLE / RACK */
-    const char *mnames[5] = {"VISUAL", "PLAYER", "ANALYSIS", "CREATE", "CONSOLE"};
-    const int mx_pos[5] = {412, 480, 548, 628, 696};
-    const int mw_val[5] = {64, 64, 76, 64, 72};
-    for (int m = 0; m < 5; m++) {
-        bool act = ((int)gui->mode == m);
-        Color mc = (m == 0) ? C_MAGENTA : ((m == 1) ? C_GREEN : ((m == 2) ? C_AMBER : ((m == 3) ? C_CYAN : C_TEXT)));
+    /* 4. Mode Switcher + Rack: VISUAL / PLAYER / ANALYSIS / CONSOLE / RACK */
+    const char *mnames[4] = {"VISUAL", "PLAYER", "ANALYSIS", "CONSOLE"};
+    const GuiMode mvals[4] = {GUI_MODE_VISUAL, GUI_MODE_PLAYER, GUI_MODE_ANALYSIS, GUI_MODE_CONSOLE};
+    const int mx_pos[4] = {412, 490, 568, 658};
+    const int mw_val[4] = {72, 72, 84, 78};
+    for (int m = 0; m < 4; m++) {
+        bool act = (gui->mode == mvals[m]);
+        Color mc = (m == 0) ? C_MAGENTA : ((m == 1) ? C_GREEN : ((m == 2) ? C_AMBER : C_CYAN));
         fill_rect(r, mx_pos[m], 8, mw_val[m], 24, act ? (Color){36, 62, 102, 255} : C_BG);
         draw_rect(r, mx_pos[m], 8, mw_val[m], 24, act ? mc : C_BORDER);
         int tx = mx_pos[m] + (mw_val[m] - (int)strlen(mnames[m]) * 8) / 2;
@@ -2999,9 +2999,9 @@ void gui_render(GuiState *gui, CliContext *cli) {
             fill_rect(r, tx, 25, (int)strlen(mnames[m]) * 8, 2, mc);
         }
     }
-    fill_rect(r, 774, 8, 60, 24, C_ACCENT);
-    draw_rect(r, 774, 8, 60, 24, C_CYAN);
-    draw_text(r, 788, 16, "RACK", C_CYAN, 1);
+    fill_rect(r, 742, 8, 68, 24, C_ACCENT);
+    draw_rect(r, 742, 8, 68, 24, C_CYAN);
+    draw_text(r, 760, 16, "RACK", C_CYAN, 1);
 
     /* Volume */
     char vbuf[24];
