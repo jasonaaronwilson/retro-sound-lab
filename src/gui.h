@@ -9,7 +9,7 @@
 
 typedef enum {
     GUI_MODE_VISUAL = 0,
-    GUI_MODE_PLAYER,
+    GUI_MODE_RACK,
     GUI_MODE_ANALYSIS,
     GUI_MODE_CREATE,
     GUI_MODE_CONSOLE
@@ -68,8 +68,10 @@ typedef struct {
     int  edit_pid;
     char edit_pending_path[768];
 
-    /* Modal Rack Configuration & Memory Layout popup */
-    bool          rack_dialog_open;
+    /* Modal SID+ Register Detail popup (from Rack register map click) */
+    bool          reg_detail_open;
+    int           reg_detail_chip;
+    int           reg_detail_reg;
 
     /* Modal SID Header & Malformed-Warning popup */
     bool          hdr_dialog_open;

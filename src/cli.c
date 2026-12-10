@@ -66,7 +66,7 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
 
     if (strcmp(cmd, "help") == 0 || strcmp(cmd, "?") == 0) {
         if (out_buf) snprintf(out_buf, out_len,
-                              "Cmds: rack, chip, poke, peek, note, wave, adsr, filter, vol, stereo, pan, load, save, run, stop, fields, reset, quit");
+                              "Cmds: rack, mem, chip, poke, peek, note, wave, adsr, filter, vol, stereo, pan, load, save, run, stop, fields, reset, quit");
         return true;
     }
 
@@ -102,6 +102,43 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         SDL_UnlockMutex(ctx->lock);
         if (out_buf) snprintf(out_buf, out_len, "Rack: %dx %s (%d voices, %s, vol=%u)",
                               nc, ct, tv, st ? "STEREO" : "MONO", mv);
+        return true;
+    }
+
+    if (strcmp(cmd, "mem") == 0 || strcmp(cmd, "memmap") == 0 || strcmp(cmd, "memory") == 0) {
+        if (out_buf && out_len > 0) {
+            size_t pos = 0;
+            size_t cap = (size_t)out_len;
+            out_buf[0] = '\0';
+            SDL_LockMutex(ctx->lock);
+            int nc = ctx->rack->num_chips;
+            bool st = ctx->rack->stereo;
+            int vbase = 1;
+            int n = snprintf(out_buf + pos, cap - pos,
+                             "MEMORY LAYOUT (%d chip%s, %s):",
+                             nc, nc == 1 ? "" : "s", st ? "STEREO_ON" : "MONO");
+            if (n > 0) pos += ((size_t)n < cap - pos) ? (size_t)n : (cap - pos - 1);
+            for (int c = 0; c < nc && pos + 1 < cap; c++) {
+                const ChipSlot *cs = &ctx->rack->chips[c];
+                int nv = (cs->type == CHIP_SID) ? 3 : ym_voice_count(&cs->ym);
+                if (cs->type == CHIP_SID) {
+                    uint16_t base = (uint16_t)(0xD400 + c * 0x20);
+                    n = snprintf(out_buf + pos, cap - pos,
+                                 "\n  SLOT %d: %-6s %-6s v%d..v%d  $%04X-$%04X (V1..3) $%04X-$%04X (Flt) $%04X-$%04X (Ext)",
+                                 c, chip_type_name(cs->type), chip_route_name(cs->route),
+                                 vbase, vbase + nv - 1,
+                                 base, base + 0x14, base + 0x15, base + 0x18, base + 0x19, base + 0x20);
+                } else {
+                    n = snprintf(out_buf + pos, cap - pos,
+                                 "\n  SLOT %d: %-6s %-6s v%d..v%d  $4000/$4001 (P0) $4002/$4003 (P1)",
+                                 c, chip_type_name(cs->type), chip_route_name(cs->route),
+                                 vbase, vbase + nv - 1);
+                }
+                if (n > 0) pos += ((size_t)n < cap - pos) ? (size_t)n : (cap - pos - 1);
+                vbase += nv;
+            }
+            SDL_UnlockMutex(ctx->lock);
+        }
         return true;
     }
 
