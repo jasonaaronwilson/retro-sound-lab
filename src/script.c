@@ -806,6 +806,7 @@ bool script_load_file(RslabScript *sc, SoundRack *rack, const char *path, char *
     fclose(f);
 
     script_init(sc);
+    if (rack) rack_set_single(rack, CHIP_SID, CH_ROUTE_MONO);
     snprintf(sc->filename, sizeof(sc->filename), "%s", path);
     bool ok = script_parse_text(sc, rack, buf, err_buf, err_len);
 

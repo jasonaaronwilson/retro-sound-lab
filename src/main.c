@@ -9,7 +9,7 @@
 #include <strings.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 64
+#define RETRO_SOUND_LAB_VERSION 67
 
 typedef struct {
     SoundRack *rack;

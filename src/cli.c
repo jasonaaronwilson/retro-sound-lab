@@ -467,6 +467,7 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
         SDL_LockMutex(ctx->lock);
         script_stop_demo(ctx->script, ctx->rack);
         script_init(ctx->script);
+        rack_set_single(ctx->rack, CHIP_SID, CH_ROUTE_MONO);
         ctx->script->sid_raw = raw_bytes;
         ctx->script->sid_raw_len = raw_len;
         ctx->script->sid_stats = stats;

@@ -139,6 +139,12 @@ static void test_examples_and_cycle_script(void) {
         script_tick(sc, rack, 0.25);
     }
 
+    /* Verify loading a 12-voice script then a 3-voice script (no chip= line) resets rack to 3 voices */
+    assert(script_load_file(sc, rack, "examples/pachelbel_canon_12v.rslab", err, sizeof(err)));
+    assert(rack_total_voices(rack) == 12);
+    assert(script_load_file(sc, rack, "examples/arp_beat.rslab", err, sizeof(err)));
+    assert(rack_total_voices(rack) == 3);
+
     rack_init(rack, 44100.0);
     script_init(sc);
     const char *cyc_txt =

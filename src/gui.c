@@ -1336,6 +1336,20 @@ static void gui_open_voice_editor(GuiState *gui, CliContext *cli, int gv) {
     gui->voice_dialog_open = true;
 }
 
+static void gui_visual_voice_rect(int px, int py, int pw, int ph, int total_v, int gv, int *bx, int *by, int *cw, int *ch) {
+    int cols = (total_v <= 6) ? 3 : ((total_v <= 12) ? 4 : 6);
+    int rows = (total_v + cols - 1) / cols;
+    if (rows < 1) rows = 1;
+    const int pad = 8, gap = 4;
+    int w = (pw - pad * 2 - (cols - 1) * gap) / cols;
+    int h = (ph - pad * 2 - (rows - 1) * gap) / rows;
+    int c = gv % cols, row = gv / cols;
+    *bx = px + pad + c * (w + gap);
+    *by = py + pad + row * (h + gap);
+    *cw = w;
+    *ch = h;
+}
+
 static void gui_dense_voice_rect(int total_v, int gv, int *ox, int *oy, int *ow, int *oh) {
     int cols = (total_v <= 6) ? 3 : 6;
     int rows = (total_v + cols - 1) / cols;
@@ -2125,6 +2139,22 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
 
         /* Mode-specific controls */
         if (gui->mode == GUI_MODE_VISUAL) {
+            if (pt_in(mx, my, 520, 76, 504, 142)) {
+                SDL_LockMutex(cli->lock);
+                int tv = rack_total_voices(cli->rack);
+                for (int gv = 0; gv < tv; gv++) {
+                    int bx, by, cw, ch;
+                    gui_visual_voice_rect(520, 76, 504, 142, tv, gv, &bx, &by, &cw, &ch);
+                    if (pt_in(mx, my, bx + cw - 22, by, 22, ch)) {
+                        bool m = !rack_is_voice_muted(cli->rack, gv);
+                        rack_set_voice_muted(cli->rack, gv, m);
+                        snprintf(gui->status_msg, sizeof(gui->status_msg), "Voice %d %s", gv + 1, m ? "MUTED" : "UNMUTED");
+                        break;
+                    }
+                }
+                SDL_UnlockMutex(cli->lock);
+                return true;
+            }
             if (pt_in(mx, my, 856, 358, 26, 18)) {
                 if (gui->score_window_sec > 2.0) gui->score_window_sec *= 0.5;
                 return true;
@@ -2826,6 +2856,69 @@ static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, int px, in
         }
 }
 
+static void gui_draw_wave_icon(SDL_Renderer *r, int x, int y, uint8_t ctrl, Color col) {
+    set_col(r, col);
+    if (ctrl & SID_CTRL_NOISE) {
+        SDL_RenderDrawLine(r, x,      y + 6, x + 3,  y + 1);
+        SDL_RenderDrawLine(r, x + 3,  y + 1, x + 6,  y + 9);
+        SDL_RenderDrawLine(r, x + 6,  y + 9, x + 9,  y + 2);
+        SDL_RenderDrawLine(r, x + 9,  y + 2, x + 12, y + 7);
+    } else if (ctrl & SID_CTRL_PULSE) {
+        SDL_RenderDrawLine(r, x,      y + 8, x + 3,  y + 8);
+        SDL_RenderDrawLine(r, x + 3,  y + 8, x + 3,  y + 1);
+        SDL_RenderDrawLine(r, x + 3,  y + 1, x + 9,  y + 1);
+        SDL_RenderDrawLine(r, x + 9,  y + 1, x + 9,  y + 8);
+        SDL_RenderDrawLine(r, x + 9,  y + 8, x + 12, y + 8);
+    } else if (ctrl & SID_CTRL_SAW) {
+        SDL_RenderDrawLine(r, x,      y + 8, x + 10, y + 1);
+        SDL_RenderDrawLine(r, x + 10, y + 1, x + 10, y + 8);
+        SDL_RenderDrawLine(r, x + 10, y + 8, x + 12, y + 7);
+    } else if (ctrl & SID_CTRL_TRI) {
+        SDL_RenderDrawLine(r, x,      y + 8, x + 6,  y + 1);
+        SDL_RenderDrawLine(r, x + 6,  y + 1, x + 12, y + 8);
+    } else {
+        SDL_RenderDrawLine(r, x + 2,  y + 5, x + 10, y + 5);
+    }
+}
+
+static void gui_draw_visual_voices(SDL_Renderer *r, int px, int py, int pw, int ph, const SoundRack *snap, int total_v) {
+    fill_rect(r, px, py, pw, ph, C_PANEL);
+    draw_rect(r, px, py, pw, ph, C_BORDER);
+    if (total_v < 1) return;
+    for (int gv = 0; gv < total_v; gv++) {
+        int bx, by, cw, ch;
+        gui_visual_voice_rect(px, py, pw, ph, total_v, gv, &bx, &by, &cw, &ch);
+        bool on = rack_get_voice_gate(snap, gv);
+        bool muted = rack_is_voice_muted(snap, gv);
+        double hz = rack_get_voice_freq_hz(snap, gv);
+        char nbuf[16];
+        sid_hz_to_note_name(hz, nbuf, sizeof(nbuf));
+
+        fill_rect(r, bx, by, cw, ch, muted ? (Color){38, 24, 30, 255} : (on ? (Color){32, 74, 88, 255} : C_BG));
+        draw_rect(r, bx, by, cw, ch, muted ? C_AMBER : (on ? C_GREEN : C_BORDER));
+
+        uint8_t ctrl = 0;
+        int c_idx = 0, lv = 0;
+        if (rack_map_voice(snap, gv, &c_idx, &lv) && snap->chips[c_idx].type == CHIP_SID) {
+            ctrl = snap->chips[c_idx].sid.regs[lv * 7 + 4];
+        } else {
+            ctrl = SID_CTRL_SAW;
+        }
+        Color icol = muted ? C_DIM : (on ? C_CYAN : C_DIM);
+        gui_draw_wave_icon(r, bx + 5, by + (ch - 10) / 2, ctrl, icol);
+
+        int tw = (int)strlen(nbuf) * 8;
+        int tx = bx + 20 + ((cw - 40) - tw) / 2;
+        if (tx < bx + 19) tx = bx + 19;
+        draw_text(r, tx, by + (ch - 8) / 2, nbuf, muted ? C_DIM : (on ? C_GREEN : C_DIM), 1);
+
+        int mx_b = bx + cw - 19, my_b = by + (ch - 14) / 2;
+        fill_rect(r, mx_b, my_b, 15, 14, muted ? (Color){145, 40, 50, 255} : C_PANEL);
+        draw_rect(r, mx_b, my_b, 15, 14, muted ? C_AMBER : C_BORDER);
+        draw_text(r, mx_b + 4, my_b + 3, "M", muted ? C_TEXT : C_DIM, 1);
+    }
+}
+
 void gui_render(GuiState *gui, CliContext *cli) {
     gui_poll_editor(gui);
     gui_tick_sequencer(gui, cli);
@@ -2952,8 +3045,9 @@ void gui_render(GuiState *gui, CliContext *cli) {
     draw_text(r, 864, 51, tbuf, doc_loaded ? C_AMBER : C_DIM, 1);
 
     if (gui->mode == GUI_MODE_VISUAL) {
-        /* Visual Player: Full-width Oscilloscope + Full-width Spectrum + Full-width Score Timeline */
-        gui_draw_oscilloscope(r, 16, 76, 1008, 142, &snap, stereo);
+        /* Visual Player: Half-width Oscilloscope + Mini Note Boxes + Full-width Spectrum + Score Timeline */
+        gui_draw_oscilloscope(r, 16, 76, 488, 142, &snap, stereo);
+        gui_draw_visual_voices(r, 520, 76, 504, 142, &snap, total_v);
         gui_draw_spectrum(r, gui, 16, 226, 1008, 120, &snap);
         gui_draw_score_view(r, gui, 16, 354, 1008, 412, doc_elapsed, doc_total);
     } else {
