@@ -1,0 +1,441 @@
+// "Were You There (When They Crucified My Lord)"
+// Traditional African-American Spiritual (Public Domain)
+// Mixed-Chip Arrangement: 1x SID (3 voices) + 1x YM2608 OPNA (6 FM + 3 SSG = 9 voices) = 12 Voices
+// Key: F Major | Time: 4/4 | Tempo: 66 BPM (Solemn & Expressive)
+
+chip[0] = SID, MONO;
+chip[1] = YM2608, MONO;
+
+bpm = 66;
+loop_beats = 68;
+vol = 10;
+stereo = STEREO_ON;
+
+// --- Chip 0: SID (v1..v3) ---
+// v1: Lead Vocal / Solo (Center, near-50% pulse for warm fundamental, unfiltered)
+v1.wave = PULSE; v1.pw = $0780; v1.pan = PAN_CENTER;
+v1.attack = ATK_FAST; v1.decay = DEC_MED; v1.sustain = 12; v1.release = REL_MED;
+
+// v2: Warm Triangle Sub-Bass (Center, strong sustain for low-freq Fletcher-Munson balance)
+v2.wave = TRI; v2.pan = PAN_CENTER;
+v2.attack = ATK_FAST; v2.decay = DEC_SLOW; v2.sustain = 10; v2.release = REL_MED;
+
+// v3: Alto Harmony (Left, gentle sustain + low-pass filtered so lead cuts through)
+v3.wave = TRI; v3.pan = PAN_LEFT;
+v3.attack = ATK_MED; v3.decay = DEC_SLOW; v3.sustain = 6; v3.release = REL_SLOW;
+
+// Gentle SID low-pass filter on v2+v3 (bitmask 6), leaving v1 lead clear
+filter.mode = LP; filter.cutoff = $0480; filter.res = 2; filter.route = 6;
+
+// --- Chip 1: YM2608 OPNA FM (v4..v9) + SSG (v10..v12) ---
+// v4: FM Warm Organ Pad - Tenor (Right, mellow fb=1, lower sustain)
+v4.wave = TRI; v4.algo = 4; v4.fb = 1; v4.pan = PAN_RIGHT;
+v4.attack = ATK_MED; v4.decay = DEC_SLOW; v4.sustain = 6; v4.release = REL_SLOW;
+
+// v5: FM Choir Lead Doubling (Left, softer attack & sustain=7 for ensemble depth)
+v5.wave = SAW; v5.algo = 4; v5.fb = 2; v5.pan = PAN_LEFT;
+v5.attack = ATK_MED; v5.decay = DEC_MED; v5.sustain = 7; v5.release = REL_MED;
+
+// v6: FM Deep Pedal Organ (Center, solid sustain=10 for bass weight)
+v6.wave = PULSE; v6.algo = 4; v6.fb = 3; v6.pan = PAN_CENTER;
+v6.attack = ATK_FAST; v6.decay = DEC_SLOW; v6.sustain = 10; v6.release = REL_MED;
+
+// v7: FM Gentle Harp / Chime Arpeggio (Right, zero sustain so high notes don't pierce)
+v7.wave = TRI; v7.algo = 4; v7.fb = 1; v7.pan = PAN_RIGHT;
+v7.attack = ATK_INSTANT; v7.decay = DEC_MED; v7.sustain = SUS_ZERO; v7.release = REL_FAST;
+
+// v8: FM Warm Horn Swell for Climax (Left, reserved for Phrase 3)
+v8.wave = SAW; v8.algo = 4; v8.fb = 4; v8.pan = PAN_LEFT;
+v8.attack = ATK_MED; v8.decay = DEC_SLOW; v8.sustain = 9; v8.release = REL_SLOW;
+
+// v9: FM Baritone Harmony (Right, gentle pad sustain=6)
+v9.wave = TRI; v9.algo = 4; v9.fb = 1; v9.pan = PAN_RIGHT;
+v9.attack = ATK_FAST; v9.decay = DEC_SLOW; v9.sustain = 6; v9.release = REL_MED;
+
+// v10..v12: YM2608 SSG Voices (low sustain to compensate for 2-5 kHz ear sensitivity)
+v10.wave = PULSE; v10.pan = PAN_RIGHT;
+v10.attack = ATK_MED; v10.decay = DEC_MED; v10.sustain = 4; v10.release = REL_MED;
+
+v11.wave = PULSE; v11.pan = PAN_LEFT;
+v11.attack = ATK_INSTANT; v11.decay = DEC_FAST; v11.sustain = SUS_ZERO; v11.release = REL_FAST;
+
+v12.wave = PULSE; v12.pan = PAN_CENTER;
+v12.attack = ATK_MED; v12.decay = DEC_MED; v12.sustain = 4; v12.release = REL_MED;
+
+// ============================================================
+// INTRO (Beats 0..3): Solemn F Major Organ & Harp Prelude
+// ============================================================
+beat(0) {
+    v2.freq = F2; v2.gate = ON;
+    v6.freq = F1; v6.gate = ON;
+    v3.freq = A3; v3.gate = ON;
+    v4.freq = C4; v4.gate = ON;
+    v9.freq = F3; v9.gate = ON;
+    v7.freq = F4; v7.gate = ON;
+}
+beat(1) { v7.freq = A4; v7.gate = ON; }
+beat(2) { v7.freq = C5; v7.gate = ON; v11.freq = F5; v11.gate = ON; }
+beat(2.5) { v7.gate = OFF; v11.gate = OFF; }
+
+// Pickup: "Were you"
+beat(3)   { v1.freq = C4; v1.gate = ON; }
+beat(3.5) { v1.freq = F4; }
+
+// ============================================================
+// PHRASE 1 (Beats 4..19): "Were you there when they crucified my Lord?"
+// ============================================================
+beat(4) {
+    vol = 12;
+    v1.freq = A4;
+    v5.freq = A4; v5.gate = ON;
+    v2.freq = F2;
+    v6.freq = F1;
+    v3.freq = F4;
+    v4.freq = C4;
+    v9.freq = A3;
+    v7.freq = A4; v7.gate = ON;
+}
+beat(5) { v7.freq = C5; v7.gate = ON; }
+beat(6) {
+    // "when they"
+    v1.freq = A4;
+    v5.freq = A4;
+    v10.freq = C5; v10.gate = ON;
+}
+beat(7) {
+    v1.freq = G4;
+    v5.freq = G4;
+    v3.freq = E4;
+    v4.freq = C4;
+    v10.freq = B4;
+}
+
+beat(8) {
+    // "cru-ci-fied my" (Bb / Dm -> F)
+    v1.freq = F4;
+    v5.freq = F4;
+    v2.freq = D2;
+    v6.freq = D2;
+    v3.freq = D4;
+    v4.freq = A3;
+    v9.freq = F3;
+    v10.gate = OFF;
+    v7.freq = A4; v7.gate = ON;
+}
+beat(9) {
+    v1.freq = D4;
+    v5.freq = D4;
+    v2.freq = Bb1;
+    v6.freq = Bb1;
+    v3.freq = Bb3;
+    v4.freq = F3;
+    v7.freq = F4; v7.gate = ON;
+}
+beat(10) {
+    v1.freq = F4;
+    v5.freq = F4;
+    v2.freq = C2;
+    v6.freq = C2;
+    v3.freq = C4;
+    v4.freq = A3;
+    v9.freq = F3;
+}
+
+beat(12) {
+    // "Lord?" (resolves to C7)
+    v1.freq = G4;
+    v5.freq = G4;
+    v2.freq = C2;
+    v6.freq = C2;
+    v3.freq = E4;
+    v4.freq = Bb3;
+    v9.freq = G3;
+    v12.freq = C4; v12.gate = ON;
+    v7.freq = E5; v7.gate = ON;
+}
+beat(13) { v7.freq = C5; v7.gate = ON; }
+beat(14) { v7.gate = OFF; v12.gate = OFF; }
+
+// Pickup to Phrase 2: "Were you"
+beat(15)   { v1.freq = C4; v5.gate = OFF; }
+beat(15.5) { v1.freq = F4; }
+
+// ============================================================
+// PHRASE 2 (Beats 16..31): "Were you there when they crucified my Lord?"
+// ============================================================
+beat(16) {
+    v1.freq = A4;
+    v5.freq = A4; v5.gate = ON;
+    v2.freq = F2;
+    v6.freq = F1;
+    v3.freq = F4;
+    v4.freq = C4;
+    v9.freq = A3;
+    v7.freq = F4; v7.gate = ON;
+}
+beat(17) { v7.freq = A4; v7.gate = ON; }
+beat(18) {
+    v1.freq = A4;
+    v5.freq = A4;
+    v10.freq = C5; v10.gate = ON;
+}
+beat(19) {
+    v1.freq = G4;
+    v5.freq = G4;
+    v3.freq = E4;
+    v10.freq = Bb4;
+}
+
+beat(20) {
+    // "cru-ci-fied my"
+    v1.freq = F4;
+    v5.freq = F4;
+    v2.freq = Bb1;
+    v6.freq = Bb1;
+    v3.freq = D4;
+    v4.freq = Bb3;
+    v9.freq = F3;
+    v10.gate = OFF;
+}
+beat(21) {
+    v1.freq = D4;
+    v5.freq = D4;
+    v7.freq = Bb4; v7.gate = ON;
+}
+beat(22) {
+    v1.freq = C4;
+    v5.freq = C4;
+    v2.freq = C2;
+    v6.freq = C2;
+    v3.freq = E4;
+    v4.freq = Bb3;
+    v9.freq = G3;
+}
+
+beat(24) {
+    // "Lord?" (resolves warmly to F Major)
+    v1.freq = F4;
+    v5.freq = F4;
+    v2.freq = F2;
+    v6.freq = F1;
+    v3.freq = A3;
+    v4.freq = C4;
+    v9.freq = F3;
+    v12.freq = A4; v12.gate = ON;
+    v7.freq = C5; v7.gate = ON;
+}
+beat(25) { v7.freq = A4; v7.gate = ON; }
+beat(26) { v7.freq = F4; v7.gate = ON; }
+beat(27) { v7.gate = OFF; v12.gate = OFF; v5.gate = OFF; }
+
+// ============================================================
+// PHRASE 3 (Beats 28..47): "Oh! Sometimes it causes me to tremble, tremble, tremble."
+// ============================================================
+beat(28) {
+    // "Oh!" - High soaring climax on C5 with FM Horn swell
+    vol = 15;
+    v1.pw = $0800;
+    v1.freq = C5;
+    v5.freq = C5; v5.gate = ON;
+    v8.freq = C4; v8.gate = ON;
+    v2.freq = F2;
+    v6.freq = F1;
+    v3.freq = A4;
+    v4.freq = F4;
+    v9.freq = C4;
+    v10.freq = F5; v10.gate = ON;
+    v11.freq = A5; v11.gate = ON;
+}
+beat(30) {
+    v1.freq = D5;
+    v5.freq = D5;
+    v8.freq = D4;
+    v2.freq = Bb1;
+    v6.freq = Bb1;
+    v3.freq = Bb4;
+    v4.freq = F4;
+    v10.freq = F5;
+    v11.gate = OFF;
+}
+beat(31) {
+    v1.freq = C5;
+    v5.freq = C5;
+    v8.freq = C4;
+    v2.freq = F2;
+    v6.freq = F1;
+    v3.freq = A4;
+}
+
+beat(32) {
+    // "Sometimes it causes me to"
+    v1.freq = C5;
+    v5.freq = C5;
+    v7.freq = A4; v7.gate = ON;
+}
+beat(33) {
+    v1.freq = A4;
+    v5.freq = A4;
+    v3.freq = F4;
+}
+beat(34) {
+    v1.freq = F4;
+    v5.freq = F4;
+    v2.freq = D2;
+    v6.freq = D2;
+    v4.freq = D4;
+}
+beat(35) {
+    v1.freq = G4;
+    v5.freq = G4;
+    v3.freq = E4;
+}
+
+beat(36) {
+    // "trem-ble," (C5 -> A4)
+    v1.freq = A4;
+    v5.freq = A4;
+    v8.gate = OFF;
+    v10.gate = OFF;
+    v2.freq = F2;
+    v6.freq = F1;
+    v3.freq = F4;
+    v4.freq = C4;
+    v7.freq = C5; v7.gate = ON;
+}
+beat(38) {
+    v1.freq = G4;
+    v5.freq = G4;
+    v2.freq = C2;
+    v6.freq = C2;
+    v3.freq = E4;
+    v4.freq = Bb3;
+}
+beat(40) {
+    // "trem-ble," (F4 -> D4)
+    v1.freq = F4;
+    v5.freq = F4;
+    v2.freq = Bb1;
+    v6.freq = Bb1;
+    v3.freq = D4;
+    v4.freq = F3;
+    v7.freq = Bb4; v7.gate = ON;
+}
+beat(42) {
+    v1.freq = D4;
+    v5.freq = D4;
+    v2.freq = G1;
+    v6.freq = G1;
+    v3.freq = Bb3;
+    v4.freq = G3;
+}
+beat(44) {
+    // "trem-ble." (C4 -> F4/C4 over C7)
+    v1.freq = C4;
+    v5.freq = C4;
+    v2.freq = C2;
+    v6.freq = C2;
+    v3.freq = G3;
+    v4.freq = Bb3;
+    v9.freq = E3;
+    v7.freq = G4; v7.gate = ON;
+}
+beat(46) { v7.gate = OFF; v5.gate = OFF; }
+
+// Pickup to Phrase 4: "Were you"
+beat(47)   { v1.freq = C4; }
+beat(47.5) { v1.freq = F4; }
+
+// ============================================================
+// PHRASE 4 (Beats 48..67): "Were you there when they crucified my Lord?" + Amen Codetta
+// ============================================================
+beat(48) {
+    vol = 12;
+    v1.pw = $0780;
+    v1.freq = A4;
+    v5.freq = A4; v5.gate = ON;
+    v2.freq = F2;
+    v6.freq = F1;
+    v3.freq = F4;
+    v4.freq = C4;
+    v9.freq = A3;
+    v7.freq = A4; v7.gate = ON;
+}
+beat(49) { v7.freq = C5; v7.gate = ON; }
+beat(50) {
+    v1.freq = A4;
+    v5.freq = A4;
+    v10.freq = C5; v10.gate = ON;
+}
+beat(51) {
+    v1.freq = G4;
+    v5.freq = G4;
+    v3.freq = E4;
+    v10.freq = Bb4;
+}
+
+beat(52) {
+    // "cru-ci-fied my"
+    v1.freq = F4;
+    v5.freq = F4;
+    v2.freq = Bb1;
+    v6.freq = Bb1;
+    v3.freq = D4;
+    v4.freq = Bb3;
+    v9.freq = F3;
+    v10.gate = OFF;
+    v7.freq = D5; v7.gate = ON;
+}
+beat(53) {
+    v1.freq = D4;
+    v5.freq = D4;
+}
+beat(54) {
+    v1.freq = C4;
+    v5.freq = C4;
+    v2.freq = C2;
+    v6.freq = C2;
+    v3.freq = E4;
+    v4.freq = Bb3;
+    v9.freq = G3;
+    v12.freq = G4; v12.gate = ON;
+}
+
+beat(56) {
+    // "Lord?" (Final peaceful F Major cadence)
+    v1.freq = F4;
+    v5.freq = F4;
+    v2.freq = F2;
+    v6.freq = F1;
+    v3.freq = A3;
+    v4.freq = C4;
+    v9.freq = F3;
+    v12.freq = A4;
+    v7.freq = C5; v7.gate = ON;
+}
+beat(58) { v7.freq = A4; v7.gate = ON; }
+beat(60) {
+    // Plagal "Amen" cadence (Bb/F -> F), gently tapering down
+    vol = 10;
+    v2.freq = F2;
+    v3.freq = Bb3;
+    v4.freq = D4;
+    v7.freq = F4; v7.gate = ON;
+    v11.freq = D5; v11.gate = ON;
+}
+beat(62) {
+    v3.freq = A3;
+    v4.freq = C4;
+    v11.freq = C5;
+}
+beat(64) {
+    vol = 8;
+    v11.gate = OFF;
+    v7.gate = OFF;
+    v12.gate = OFF;
+}
+beat(68) - milli(40) {
+    v1.gate = OFF; v2.gate = OFF; v3.gate = OFF;
+    v4.gate = OFF; v5.gate = OFF; v6.gate = OFF;
+    v7.gate = OFF; v8.gate = OFF; v9.gate = OFF;
+    v10.gate = OFF; v11.gate = OFF; v12.gate = OFF;
+}
