@@ -54,6 +54,13 @@ typedef enum {
     BF_VIB_RATE,
     BF_VIB_DEPTH,
     BF_VIB_DELAY,
+    /* Per-voice & global LFO */
+    BF_LFO_TARGET,
+    BF_LFO_RATE,
+    BF_LFO_DEPTH,
+    BF_GLOBAL_LFO_TARGET,
+    BF_GLOBAL_LFO_RATE,
+    BF_GLOBAL_LFO_DEPTH,
     /* YM2612 / YM2608 FM extras */
     BF_ALGO,
     BF_FEEDBACK,
@@ -64,6 +71,37 @@ typedef enum {
     BF_LOOP_MILLI,
     BF_LOOP_CYCLES
 } BitfieldId;
+
+typedef enum {
+    LFO_OFF = 0,
+    LFO_PW,
+    LFO_PAN,
+    LFO_FREQ,
+    LFO_CUTOFF,
+    LFO_VOL
+} LfoTarget;
+
+typedef struct {
+    LfoTarget target;
+    double    rate;      /* Hz */
+    double    depth;     /* target units (PW 0..2047, PAN 0..127, FREQ cents) */
+    double    phase_sec;
+    uint16_t  base_pw;
+    uint8_t   base_pan;
+    bool      has_base_pw;
+    bool      has_base_pan;
+} ScriptVoiceLfo;
+
+typedef struct {
+    LfoTarget target;
+    double    rate;      /* Hz */
+    double    depth;     /* CUTOFF 0..1023, VOL 0..7 */
+    double    phase_sec;
+    uint16_t  base_cutoff;
+    uint8_t   base_vol;
+    bool      has_base_cutoff;
+    bool      has_base_vol;
+} ScriptGlobalLfo;
 
 typedef struct {
     double base_hz;      /* last commanded base pitch in Hz */
@@ -127,6 +165,8 @@ typedef struct {
     char         *sid_header_report;
     char          sid_warning[256];
     ScriptVoiceVib vib[24];
+    ScriptVoiceLfo lfo[24];
+    ScriptGlobalLfo global_lfo;
 } RslabScript;
 
 void script_init(RslabScript *sc);
