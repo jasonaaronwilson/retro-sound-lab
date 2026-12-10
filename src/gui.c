@@ -495,6 +495,7 @@ bool gui_init(GuiState *gui) {
     gui->analysis_window = 256;
     gui->analysis_view = 0;
     gui->score_window_sec = 8.0;
+    gui->hover_voice = -1;
     gui->scr_selected_line = -1;
     gui->seq_bpm = 120;
     for (int s = 0; s < 16; s++) {
@@ -2597,17 +2598,37 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
     return true;
 }
 
-static Color score_note_color(const ScoreNote *sn, bool active) {
-    if (active) return (Color){255, 240, 140, 255};
-    if (sn->wave & 0x08) return C_MAGENTA; /* NOISE */
-    if (sn->wave & 0x02) return C_AMBER;   /* SAW */
-    if (sn->wave & 0x04) return C_CYAN;    /* PULSE */
-    if (sn->wave & 0x01) return C_GREEN;   /* TRI */
-    static const Color vpal[6] = {
-        {72,224,240,255}, {245,190,65,255}, {80,230,130,255},
-        {235,95,210,255}, {130,175,255,255}, {255,135,95,255}
+static Color hsv_to_color(float h_deg, float s, float v) {
+    while (h_deg >= 360.0f) h_deg -= 360.0f;
+    while (h_deg < 0.0f) h_deg += 360.0f;
+    float c = v * s;
+    float x = c * (1.0f - fabsf(fmodf(h_deg / 60.0f, 2.0f) - 1.0f));
+    float m = v - c;
+    float rf = 0, gf = 0, bf = 0;
+    if (h_deg < 60.0f)       { rf = c; gf = x; bf = 0; }
+    else if (h_deg < 120.0f) { rf = x; gf = c; bf = 0; }
+    else if (h_deg < 180.0f) { rf = 0; gf = c; bf = x; }
+    else if (h_deg < 240.0f) { rf = 0; gf = x; bf = c; }
+    else if (h_deg < 300.0f) { rf = x; gf = 0; bf = c; }
+    else                     { rf = c; gf = 0; bf = x; }
+    return (Color){
+        (uint8_t)((rf + m) * 255.0f),
+        (uint8_t)((gf + m) * 255.0f),
+        (uint8_t)((bf + m) * 255.0f),
+        255
     };
-    return vpal[sn->voice % 6];
+}
+
+static Color voice_color(int voice, int total_v, float sat, float val) {
+    if (total_v < 1) total_v = 1;
+    float hue = 190.0f + (360.0f * (float)(voice % total_v)) / (float)total_v;
+    return hsv_to_color(hue, sat, val);
+}
+
+static Color score_note_color(const ScoreNote *sn, int total_v, bool active) {
+    return voice_color(sn->voice, total_v > 0 ? total_v : 3,
+                       active ? 0.40f : 0.82f,
+                       active ? 1.00f : 0.90f);
 }
 
 static void gui_draw_oscilloscope(SDL_Renderer *r, int px, int py, int pw, int ph, const SoundRack *snap, bool stereo) {
@@ -2845,7 +2866,7 @@ static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, int px, in
             if (nw < 3) nw = 3;
             int y = ay + ah - 1 - ((m - midi_min) * (ah - 8)) / span - note_h / 2 - 4;
             bool active = (cur_t >= sn->start_sec && cur_t <= sn->end_sec);
-            Color col = score_note_color(sn, active);
+            Color col = score_note_color(sn, gui->score_voices, active);
             fill_rect(r, x0, y, nw, note_h, col);
             if (nw >= 28 && note_h >= 8) {
                 char nstr[8];
@@ -2888,7 +2909,44 @@ static void gui_draw_wave_icon(SDL_Renderer *r, int x, int y, uint8_t ctrl, Colo
     }
 }
 
-static void gui_draw_visual_voices(SDL_Renderer *r, int px, int py, int pw, int ph, const SoundRack *snap, int total_v) {
+static int gui_find_hovered_score_voice(const GuiState *gui, int px, int py, int pw, int ph, double cur_t) {
+    if (gui->score_count <= 0) return -1;
+    int mx = 0, my = 0;
+    SDL_GetMouseState(&mx, &my);
+    const int ax = px + 6, ay = py + 26, ah = ph - 32;
+    const int gx = 74, gw = 944;
+    (void)ax; (void)pw;
+    if (!pt_in(mx, my, gx, ay, gw, ah)) return -1;
+
+    double win = gui->score_window_sec > 0.0 ? gui->score_window_sec : 8.0;
+    double t0 = cur_t - win * 0.25;
+    double t1 = t0 + win;
+    const int midi_min = 30, midi_max = 96;
+    const int span = midi_max - midi_min + 1;
+    int note_h = (ah - 8) / span;
+    if (note_h < 4) note_h = 4;
+
+    for (int i = gui->score_count - 1; i >= 0; i--) {
+        const ScoreNote *sn = &gui->score_notes[i];
+        if (sn->end_sec < t0 || sn->start_sec > t1) continue;
+        int m = sn->midi;
+        if (m < midi_min) m = midi_min;
+        if (m > midi_max) m = midi_max;
+        double cs = sn->start_sec < t0 ? t0 : sn->start_sec;
+        double ce = sn->end_sec > t1 ? t1 : sn->end_sec;
+        int x0 = gx + (int)((cs - t0) / win * gw);
+        int x1 = gx + (int)((ce - t0) / win * gw);
+        int nw = x1 - x0;
+        if (nw < 3) nw = 3;
+        int y = ay + ah - 1 - ((m - midi_min) * (ah - 8)) / span - note_h / 2 - 4;
+        if (pt_in(mx, my, x0, y - 2, nw, note_h + 4)) {
+            return (int)sn->voice;
+        }
+    }
+    return -1;
+}
+
+static void gui_draw_visual_voices(SDL_Renderer *r, int px, int py, int pw, int ph, const SoundRack *snap, int total_v, int hover_voice) {
     fill_rect(r, px, py, pw, ph, C_PANEL);
     draw_rect(r, px, py, pw, ph, C_BORDER);
     if (total_v < 1) return;
@@ -2897,12 +2955,18 @@ static void gui_draw_visual_voices(SDL_Renderer *r, int px, int py, int pw, int 
         gui_visual_voice_rect(px, py, pw, ph, total_v, gv, &bx, &by, &cw, &ch);
         bool on = rack_get_voice_gate(snap, gv);
         bool muted = rack_is_voice_muted(snap, gv);
+        bool hovered = (gv == hover_voice);
         double hz = rack_get_voice_freq_hz(snap, gv);
         char nbuf[16];
         sid_hz_to_note_name(hz, nbuf, sizeof(nbuf));
 
-        fill_rect(r, bx, by, cw, ch, muted ? (Color){38, 24, 30, 255} : (on ? (Color){32, 74, 88, 255} : C_BG));
-        draw_rect(r, bx, by, cw, ch, muted ? C_AMBER : (on ? C_GREEN : C_BORDER));
+        Color vc_bright = voice_color(gv, total_v, 0.82f, 0.95f);
+        Color vc_dim_bg = voice_color(gv, total_v, 0.70f, 0.16f);
+        Color vc_lit_bg = voice_color(gv, total_v, 0.75f, 0.34f);
+        Color vc_dim_bd = voice_color(gv, total_v, 0.65f, 0.42f);
+
+        fill_rect(r, bx, by, cw, ch, muted ? (Color){38, 24, 30, 255} : (on ? vc_lit_bg : vc_dim_bg));
+        draw_rect(r, bx, by, cw, ch, hovered ? (Color){255, 255, 255, 255} : (muted ? C_AMBER : (on ? vc_bright : vc_dim_bd)));
 
         uint8_t ctrl = 0;
         int c_idx = 0, lv = 0;
@@ -2911,13 +2975,13 @@ static void gui_draw_visual_voices(SDL_Renderer *r, int px, int py, int pw, int 
         } else {
             ctrl = SID_CTRL_SAW;
         }
-        Color icol = muted ? C_DIM : (on ? C_CYAN : C_DIM);
+        Color icol = muted ? C_DIM : (on ? vc_bright : vc_dim_bd);
         gui_draw_wave_icon(r, bx + 5, by + (ch - 10) / 2, ctrl, icol);
 
         int tw = (int)strlen(nbuf) * 8;
         int tx = bx + 20 + ((cw - 40) - tw) / 2;
         if (tx < bx + 19) tx = bx + 19;
-        draw_text(r, tx, by + (ch - 8) / 2, nbuf, muted ? C_DIM : (on ? C_GREEN : C_DIM), 1);
+        draw_text(r, tx, by + (ch - 8) / 2, nbuf, muted ? C_DIM : (on ? vc_bright : vc_dim_bd), 1);
 
         int mx_b = bx + cw - 19, my_b = by + (ch - 14) / 2;
         fill_rect(r, mx_b, my_b, 15, 14, muted ? (Color){145, 40, 50, 255} : C_PANEL);
@@ -3050,8 +3114,9 @@ void gui_render(GuiState *gui, CliContext *cli) {
 
     if (gui->mode == GUI_MODE_VISUAL) {
         /* Visual Player: Half-width Oscilloscope + Mini Note Boxes + Full-width Spectrum + Score Timeline */
+        gui->hover_voice = gui_find_hovered_score_voice(gui, 16, 354, 1008, 412, doc_elapsed);
         gui_draw_oscilloscope(r, 16, 76, 488, 142, &snap, stereo);
-        gui_draw_visual_voices(r, 520, 76, 504, 142, &snap, total_v);
+        gui_draw_visual_voices(r, 520, 76, 504, 142, &snap, total_v, gui->hover_voice);
         gui_draw_spectrum(r, gui, 16, 226, 1008, 120, &snap);
         gui_draw_score_view(r, gui, 16, 354, 1008, 412, doc_elapsed, doc_total);
     } else if (gui->mode == GUI_MODE_CONSOLE) {

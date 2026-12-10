@@ -111,6 +111,7 @@ typedef struct {
     int           score_count;
     int           score_voices;
     double        score_window_sec;
+    int           hover_voice;
 
     /* RSlab time-point register inspector (Analysis -> RslabScript) */
     double        inspect_time_sec;
