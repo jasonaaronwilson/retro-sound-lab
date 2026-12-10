@@ -140,17 +140,48 @@ static bool parse_atom_value(const char *s, BitfieldId field, uint32_t *out, dou
         }
     }
 
+    if (field == BF_FENV_TRIG) {
+        if (strcasecmp(s, "ANY") == 0 || strcasecmp(s, "ALL") == 0 || strcasecmp(s, "AUTO") == 0) { *out = 0; return true; }
+        if ((s[0] == 'v' || s[0] == 'V') && isdigit((unsigned char)s[1]) && s[2] == '\0') {
+            int vn = s[1] - '0';
+            if (vn >= 1 && vn <= 3) { *out = (uint32_t)vn; return true; }
+        }
+    }
+
+    if (field == BF_FENV_SUSTAIN && strchr(s, '%') != NULL) {
+        char *endp = NULL;
+        double pct = strtod(s, &endp);
+        if (endp != s && *endp == '%' && endp[1] == '\0') {
+            if (pct < 0.0) pct = 0.0;
+            if (pct > 100.0) pct = 100.0;
+            *out_hz = pct / 100.0;
+            *out_is_hz = true;
+            *out = (uint32_t)(pct + 0.5);
+            return true;
+        }
+        return false;
+    }
+
     char *end = NULL;
     if (field == BF_FREQ_HZ || field == BF_VIB_RATE || field == BF_VIB_DEPTH || field == BF_VIB_DELAY ||
         field == BF_LFO_RATE || field == BF_LFO_DEPTH ||
-        field == BF_GLOBAL_LFO_RATE || field == BF_GLOBAL_LFO_DEPTH || field == BF_TRANS_MS) {
+        field == BF_GLOBAL_LFO_RATE || field == BF_GLOBAL_LFO_DEPTH || field == BF_TRANS_MS ||
+        field == BF_FENV_ATTACK || field == BF_FENV_DECAY || field == BF_FENV_SUSTAIN ||
+        field == BF_FENV_RELEASE || field == BF_FENV_DEPTH) {
         double fval = strtod(s, &end);
         bool ok_unit = (*end == '\0');
         if (!ok_unit && (field == BF_FREQ_HZ || field == BF_VIB_RATE ||
                          field == BF_LFO_RATE || field == BF_GLOBAL_LFO_RATE) &&
             strcasecmp(end, "hz") == 0) ok_unit = true;
-        if (!ok_unit && (field == BF_VIB_DELAY || field == BF_TRANS_MS) && strcasecmp(end, "ms") == 0) ok_unit = true;
+        if (!ok_unit && (field == BF_VIB_DELAY || field == BF_TRANS_MS ||
+                         field == BF_FENV_ATTACK || field == BF_FENV_DECAY ||
+                         field == BF_FENV_RELEASE) && strcasecmp(end, "ms") == 0) ok_unit = true;
         if (end != s && ok_unit) {
+            if (field == BF_FENV_SUSTAIN) {
+                if (fval > 1.0) fval /= 15.0;
+                if (fval < 0.0) fval = 0.0;
+                if (fval > 1.0) fval = 1.0;
+            }
             *out_hz = fval;
             *out_is_hz = true;
             *out = (uint32_t)(fval >= 0.0 ? fval : 0.0);
@@ -277,6 +308,12 @@ static bool lookup_bitfield(const char *name, BitfieldId *out_id, int *out_voice
     if (strcasecmp(name, "virt_lfo_target") == 0) { *out_id = BF_GLOBAL_LFO_TARGET; return true; }
     if (strcasecmp(name, "virt_lfo_rate") == 0) { *out_id = BF_GLOBAL_LFO_RATE; return true; }
     if (strcasecmp(name, "virt_lfo_depth") == 0) { *out_id = BF_GLOBAL_LFO_DEPTH; return true; }
+    if (strcasecmp(name, "virt_filter_env_attack") == 0) { *out_id = BF_FENV_ATTACK; return true; }
+    if (strcasecmp(name, "virt_filter_env_decay") == 0) { *out_id = BF_FENV_DECAY; return true; }
+    if (strcasecmp(name, "virt_filter_env_sustain") == 0) { *out_id = BF_FENV_SUSTAIN; return true; }
+    if (strcasecmp(name, "virt_filter_env_release") == 0) { *out_id = BF_FENV_RELEASE; return true; }
+    if (strcasecmp(name, "virt_filter_env_depth") == 0) { *out_id = BF_FENV_DEPTH; return true; }
+    if (strcasecmp(name, "virt_filter_env_trig") == 0) { *out_id = BF_FENV_TRIG; return true; }
     if (strcasecmp(name, "bpm") == 0) { *out_id = BF_BPM; return true; }
     if (strcasecmp(name, "clock_hz") == 0) { *out_id = BF_CLOCK_HZ; return true; }
     if (strcasecmp(name, "loop_beats") == 0) { *out_id = BF_LOOP_BEATS; return true; }
@@ -862,6 +899,32 @@ static void script_apply_assign_ex(RslabScript *sc, SoundRack *rack, const Scrip
         } else if (a->field == BF_FILTER_CUTOFF) {
             sc->global_lfo.base_cutoff = (uint16_t)(a->value & 0x7FF);
             sc->global_lfo.has_base_cutoff = true;
+            sc->filter_env.base_cutoff = (uint16_t)(a->value & 0x7FF);
+            sc->filter_env.has_base_cutoff = true;
+        } else if (a->field == BF_FILTER_ROUTE) {
+            sc->filter_env.filter_route = (uint8_t)(a->value & 0x07);
+        } else if (a->field == BF_FENV_ATTACK) {
+            sc->filter_env.attack_ms = a->fvalue < 0.0 ? 0.0 : a->fvalue;
+            return;
+        } else if (a->field == BF_FENV_DECAY) {
+            sc->filter_env.decay_ms = a->fvalue < 0.0 ? 0.0 : a->fvalue;
+            return;
+        } else if (a->field == BF_FENV_SUSTAIN) {
+            double sv = a->is_hz ? a->fvalue : ((double)a->value / 15.0);
+            if (sv < 0.0) sv = 0.0; if (sv > 1.0) sv = 1.0;
+            sc->filter_env.sustain = sv;
+            return;
+        } else if (a->field == BF_FENV_RELEASE) {
+            sc->filter_env.release_ms = a->fvalue < 0.0 ? 0.0 : a->fvalue;
+            return;
+        } else if (a->field == BF_FENV_DEPTH) {
+            double dv = a->fvalue;
+            if (dv < -2047.0) dv = -2047.0; if (dv > 2047.0) dv = 2047.0;
+            sc->filter_env.depth = dv;
+            return;
+        } else if (a->field == BF_FENV_TRIG) {
+            sc->filter_env.trig_voice = (int)a->value;
+            return;
         } else if (a->field == BF_GLOBAL_LFO_TARGET) {
             sc->global_lfo.target = (LfoTarget)a->value;
             return;
@@ -914,6 +977,25 @@ static void script_apply_assign_ex(RslabScript *sc, SoundRack *rack, const Scrip
                 if (tr->main_wave) rack_set_voice_wave(rack, a->voice, tr->main_wave);
             }
             tr->gate_on = on;
+            if (sc->filter_env.depth != 0.0) {
+                ScriptFilterEnv *fe = &sc->filter_env;
+                int lv3 = (a->voice % 3) + 1;
+                bool match = (fe->trig_voice == 0)
+                    ? (fe->filter_route == 0 || ((fe->filter_route & (1 << (lv3 - 1))) != 0))
+                    : (lv3 == fe->trig_voice);
+                if (match) {
+                    if (on) {
+                        if (fe->attack_ms <= 0.0) {
+                            fe->level = 1.0;
+                            fe->stage = FENV_DECAY;
+                        } else {
+                            fe->stage = FENV_ATTACK;
+                        }
+                    } else if (fe->stage != FENV_IDLE) {
+                        fe->stage = FENV_RELEASE;
+                    }
+                }
+            }
         } else if (a->field == BF_TRANS_WAVE) {
             tr->trans_wave = (uint8_t)((a->value & 0x0F) << 4);
             if (tr->trans_wave == 0 && tr->active) {
@@ -1051,28 +1133,54 @@ void script_tick(RslabScript *sc, SoundRack *rack, double dt) {
         }
     }
 
+    ScriptFilterEnv *fe = &sc->filter_env;
+    if (fe->depth != 0.0) {
+        double dt_ms = dt * 1000.0;
+        if (fe->stage == FENV_ATTACK) {
+            double atk = (fe->attack_ms > 0.1) ? fe->attack_ms : 0.1;
+            fe->level += dt_ms / atk;
+            if (fe->level >= 1.0) { fe->level = 1.0; fe->stage = FENV_DECAY; }
+        } else if (fe->stage == FENV_DECAY) {
+            double dec = (fe->decay_ms > 0.1) ? fe->decay_ms : 200.0;
+            fe->level -= dt_ms / dec;
+            if (fe->level <= fe->sustain) { fe->level = fe->sustain; fe->stage = FENV_SUSTAIN; }
+        } else if (fe->stage == FENV_SUSTAIN) {
+            fe->level = fe->sustain;
+        } else if (fe->stage == FENV_RELEASE) {
+            double rel = (fe->release_ms > 0.1) ? fe->release_ms : 120.0;
+            fe->level -= dt_ms / rel;
+            if (fe->level <= 0.0) { fe->level = 0.0; fe->stage = FENV_IDLE; }
+        }
+    }
+
     ScriptGlobalLfo *glf = &sc->global_lfo;
-    if (glf->target != LFO_OFF && glf->depth > 0.0) {
+    bool lfo_cutoff = (glf->target == LFO_CUTOFF && glf->depth > 0.0);
+    if (fe->depth != 0.0 || lfo_cutoff) {
+        double lfo_offset = 0.0;
+        if (lfo_cutoff) {
+            glf->phase_sec += dt;
+            double rate = (glf->rate > 0.0) ? glf->rate : 0.5;
+            double s = sin(6.28318530717958647692 * rate * glf->phase_sec);
+            lfo_offset = glf->depth * s;
+        }
+        int base = fe->has_base_cutoff ? fe->base_cutoff : (glf->has_base_cutoff ? glf->base_cutoff : 1024);
+        int fc = base + (int)(fe->depth * fe->level + lfo_offset + 0.5);
+        if (fc < 0) fc = 0;
+        if (fc > 2047) fc = 2047;
+        for (int c = 0; c < rack->num_chips; c++) {
+            if (rack->chips[c].type != CHIP_SID) continue;
+            sid_poke(&rack->chips[c].sid, 0x15, (uint8_t)(fc & 0x07));
+            sid_poke(&rack->chips[c].sid, 0x16, (uint8_t)((fc >> 3) & 0xFF));
+        }
+    } else if (glf->target == LFO_VOL && glf->depth > 0.0) {
         glf->phase_sec += dt;
         double rate = (glf->rate > 0.0) ? glf->rate : 0.5;
         double s = sin(6.28318530717958647692 * rate * glf->phase_sec);
-        if (glf->target == LFO_CUTOFF) {
-            int base = glf->has_base_cutoff ? glf->base_cutoff : 1024;
-            int fc = base + (int)(glf->depth * s + 0.5);
-            if (fc < 0) fc = 0;
-            if (fc > 2047) fc = 2047;
-            for (int c = 0; c < rack->num_chips; c++) {
-                if (rack->chips[c].type != CHIP_SID) continue;
-                sid_poke(&rack->chips[c].sid, 0x15, (uint8_t)(fc & 0x07));
-                sid_poke(&rack->chips[c].sid, 0x16, (uint8_t)((fc >> 3) & 0xFF));
-            }
-        } else if (glf->target == LFO_VOL) {
-            int base = glf->has_base_vol ? glf->base_vol : rack->master_vol;
-            int vol = base + (int)(glf->depth * s + 0.5);
-            if (vol < 0) vol = 0;
-            if (vol > 15) vol = 15;
-            rack_set_vol(rack, (uint8_t)vol);
-        }
+        int base = glf->has_base_vol ? glf->base_vol : rack->master_vol;
+        int vol = base + (int)(glf->depth * s + 0.5);
+        if (vol < 0) vol = 0;
+        if (vol > 15) vol = 15;
+        rack_set_vol(rack, (uint8_t)vol);
     }
 }
 
@@ -1122,6 +1230,7 @@ void script_seek(RslabScript *sc, SoundRack *rack, double target_sec) {
     memset(sc->lfo, 0, sizeof(sc->lfo));
     memset(&sc->global_lfo, 0, sizeof(sc->global_lfo));
     memset(sc->trans, 0, sizeof(sc->trans));
+    memset(&sc->filter_env, 0, sizeof(sc->filter_env));
     for (int i = 0; i < sc->setup_count; i++) {
         script_apply_assign_ex(sc, rack, &sc->setup[i]);
     }
@@ -1293,6 +1402,12 @@ static void write_assign_rslab(FILE *f, const ScriptAssign *a) {
         case BF_TRANS_WAVE:    fprintf(f, "v%d.virt_transient_wave = %s;", vn,
                                        v == 8 ? "NOISE" : (v == 4 ? "PULSE" : (v == 2 ? "SAW" : (v == 1 ? "TRI" : "OFF")))); break;
         case BF_TRANS_MS:      fprintf(f, "v%d.virt_transient_ms = %.1f;", vn, a->fvalue); break;
+        case BF_FENV_ATTACK:   fprintf(f, "virt_filter_env_attack = %.1f;", a->fvalue); break;
+        case BF_FENV_DECAY:    fprintf(f, "virt_filter_env_decay = %.1f;", a->fvalue); break;
+        case BF_FENV_SUSTAIN:  fprintf(f, "virt_filter_env_sustain = %.0f%%;", (a->is_hz ? a->fvalue : ((double)v / 15.0)) * 100.0); break;
+        case BF_FENV_RELEASE:  fprintf(f, "virt_filter_env_release = %.1f;", a->fvalue); break;
+        case BF_FENV_DEPTH:    fprintf(f, "virt_filter_env_depth = %.0f;", a->fvalue); break;
+        case BF_FENV_TRIG:     fprintf(f, "virt_filter_env_trig = %s;", v == 1 ? "V1" : (v == 2 ? "V2" : (v == 3 ? "V3" : "ANY"))); break;
         case BF_GLOBAL_LFO_TARGET: fprintf(f, "virt_lfo_target = %s;",
                                            v == LFO_CUTOFF ? "CUTOFF" : (v == LFO_VOL ? "VOL" : "OFF")); break;
         case BF_GLOBAL_LFO_RATE:   fprintf(f, "virt_lfo_rate = %.2f;", a->fvalue); break;

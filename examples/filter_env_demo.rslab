@@ -1,0 +1,112 @@
+// Global Filter Envelope (virt_filter_env_*) Demo
+// Demonstrates a dedicated ADSR envelope modulating SID filter cutoff:
+//   - v2 (SAW bass) routed through resonant LP filter, triggering virt_filter_env_*
+//   - v1 (PULSE lead) unfiltered with PWM LFO + delayed vibrato
+//   - v3 (TRI harmony) unfiltered stereo support
+
+chip = SID;
+
+bpm = 118;
+loop_beats = 16;
+vol = 12;
+stereo = STEREO_ON;
+
+// Resonant low-pass filter routed to v2 (acid bassline)
+filter.mode = LP;
+filter.cutoff = 220;
+filter.res = 12;
+filter.route = 2; // V2 only
+
+// Dedicated Filter ADSR Envelope triggered by V2 note-ons
+virt_filter_env_trig = V2;
+virt_filter_env_attack = 4;
+virt_filter_env_decay = 190;
+virt_filter_env_sustain = 12%;
+virt_filter_env_release = 90;
+virt_filter_env_depth = 1350;
+
+// v1: Singing Lead (unfiltered, PWM LFO + vibrato)
+v1.wave = PULSE; v1.pw = $0800; v1.pan = PAN_CENTER;
+v1.attack = ATK_FAST; v1.decay = DEC_MED; v1.sustain = 11; v1.release = REL_MED;
+v1.virt_lfo_target = PW; v1.virt_lfo_rate = 1.6; v1.virt_lfo_depth = 500;
+v1.virt_vib_rate = 5.5; v1.virt_vib_depth = 18; v1.virt_vib_delay = 140;
+
+// v2: Acid Saw Bass (triggers filter envelope on every gate=ON)
+v2.wave = SAW; v2.pan = PAN_CENTER;
+v2.attack = ATK_INSTANT; v2.decay = DEC_MED; v2.sustain = 10; v2.release = REL_FAST;
+
+// v3: Soft Triangle Counter-Arp (Right)
+v3.wave = TRI; v3.pan = PAN_RIGHT;
+v3.attack = ATK_INSTANT; v3.decay = DEC_MED; v3.sustain = 6; v3.release = REL_FAST;
+
+// Bar 1: Am
+beat(0)     { v1.freq = A4; v1.gate = ON; v2.freq = A1; v2.gate = ON; v3.freq = E4; v3.gate = ON; }
+beat(0.45)  { v2.gate = OFF; }
+beat(0.5)   { v2.freq = A2; v2.gate = ON; v3.freq = C5; }
+beat(0.95)  { v2.gate = OFF; }
+beat(1)     { v2.freq = A1; v2.gate = ON; v3.freq = E5; }
+beat(1.45)  { v2.gate = OFF; }
+beat(1.5)   { v2.freq = G2; v2.gate = ON; v3.freq = C5; }
+beat(1.95)  { v2.gate = OFF; }
+beat(2)     { v1.freq = C5; v2.freq = A1; v2.gate = ON; v3.freq = A4; }
+beat(2.45)  { v2.gate = OFF; }
+beat(2.5)   { v2.freq = A2; v2.gate = ON; v3.freq = E5; }
+beat(2.95)  { v2.gate = OFF; }
+beat(3)     { v2.freq = E2; v2.gate = ON; v3.freq = C5; }
+beat(3.45)  { v2.gate = OFF; }
+beat(3.5)   { v2.freq = G2; v2.gate = ON; v3.freq = E5; }
+beat(3.95)  { v2.gate = OFF; }
+
+// Bar 2: F
+beat(4)     { v1.freq = A4; v2.freq = F1; v2.gate = ON; v3.freq = F4; }
+beat(4.45)  { v2.gate = OFF; }
+beat(4.5)   { v2.freq = F2; v2.gate = ON; v3.freq = A4; }
+beat(4.95)  { v2.gate = OFF; }
+beat(5)     { v2.freq = F1; v2.gate = ON; v3.freq = C5; }
+beat(5.45)  { v2.gate = OFF; }
+beat(5.5)   { v2.freq = C2; v2.gate = ON; v3.freq = A4; }
+beat(5.95)  { v2.gate = OFF; }
+beat(6)     { v1.freq = F4; v2.freq = F1; v2.gate = ON; v3.freq = F4; }
+beat(6.45)  { v2.gate = OFF; }
+beat(6.5)   { v2.freq = F2; v2.gate = ON; v3.freq = C5; }
+beat(6.95)  { v2.gate = OFF; }
+beat(7)     { v2.freq = D2; v2.gate = ON; v3.freq = A4; }
+beat(7.45)  { v2.gate = OFF; }
+beat(7.5)   { v2.freq = F2; v2.gate = ON; v3.freq = F5; }
+beat(7.95)  { v2.gate = OFF; }
+
+// Bar 3: G
+beat(8)     { v1.freq = G4; v2.freq = G1; v2.gate = ON; v3.freq = G4; }
+beat(8.45)  { v2.gate = OFF; }
+beat(8.5)   { v2.freq = G2; v2.gate = ON; v3.freq = B4; }
+beat(8.95)  { v2.gate = OFF; }
+beat(9)     { v2.freq = G1; v2.gate = ON; v3.freq = D5; }
+beat(9.45)  { v2.gate = OFF; }
+beat(9.5)   { v2.freq = D2; v2.gate = ON; v3.freq = B4; }
+beat(9.95)  { v2.gate = OFF; }
+beat(10)    { v1.freq = B4; v2.freq = G1; v2.gate = ON; v3.freq = G4; }
+beat(10.45) { v2.gate = OFF; }
+beat(10.5)  { v2.freq = G2; v2.gate = ON; v3.freq = D5; }
+beat(10.95) { v2.gate = OFF; }
+beat(11)    { v2.freq = E2; v2.gate = ON; v3.freq = B4; }
+beat(11.45) { v2.gate = OFF; }
+beat(11.5)  { v2.freq = G2; v2.gate = ON; v3.freq = D5; }
+beat(11.95) { v2.gate = OFF; }
+
+// Bar 4: E -> Am
+beat(12)    { v1.freq = E5; v2.freq = E1; v2.gate = ON; v3.freq = E4; }
+beat(12.45) { v2.gate = OFF; }
+beat(12.5)  { v2.freq = E2; v2.gate = ON; v3.freq = G#4; }
+beat(12.95) { v2.gate = OFF; }
+beat(13)    { v2.freq = E1; v2.gate = ON; v3.freq = B4; }
+beat(13.45) { v2.gate = OFF; }
+beat(13.5)  { v2.freq = B1; v2.gate = ON; v3.freq = G#4; }
+beat(13.95) { v2.gate = OFF; }
+beat(14)    { v1.freq = D5; v2.freq = E1; v2.gate = ON; v3.freq = E4; }
+beat(14.45) { v2.gate = OFF; }
+beat(14.5)  { v2.freq = E2; v2.gate = ON; v3.freq = B4; }
+beat(14.95) { v2.gate = OFF; }
+beat(15)    { v1.freq = B4; v2.freq = G#1; v2.gate = ON; v3.freq = E5; }
+beat(15.45) { v2.gate = OFF; }
+beat(15.5)  { v2.freq = B1; v2.gate = ON; v3.freq = B4; }
+beat(15.95) { v1.gate = OFF; v2.gate = OFF; v3.gate = OFF; }

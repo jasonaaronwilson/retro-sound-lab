@@ -64,6 +64,13 @@ typedef enum {
     /* Per-voice sub-frame attack transient */
     BF_TRANS_WAVE,
     BF_TRANS_MS,
+    /* Global filter envelope */
+    BF_FENV_ATTACK,
+    BF_FENV_DECAY,
+    BF_FENV_SUSTAIN,
+    BF_FENV_RELEASE,
+    BF_FENV_DEPTH,
+    BF_FENV_TRIG,
     /* YM2612 / YM2608 FM extras */
     BF_ALGO,
     BF_FEEDBACK,
@@ -145,6 +152,28 @@ typedef struct {
     bool    gate_on;
 } ScriptVoiceTransient;
 
+typedef enum {
+    FENV_IDLE = 0,
+    FENV_ATTACK,
+    FENV_DECAY,
+    FENV_SUSTAIN,
+    FENV_RELEASE
+} FilterEnvStage;
+
+typedef struct {
+    double         attack_ms;
+    double         decay_ms;
+    double         sustain;     /* 0.0..1.0 */
+    double         release_ms;
+    double         depth;       /* -2047..2047 (0 = off) */
+    int            trig_voice;  /* 0 = any routed voice, 1..3 = specific voice v1..v3 */
+    FilterEnvStage stage;
+    double         level;       /* 0.0..1.0 */
+    uint16_t       base_cutoff;
+    bool           has_base_cutoff;
+    uint8_t        filter_route;
+} ScriptFilterEnv;
+
 typedef struct {
     bool        loaded;
     bool        running;
@@ -180,6 +209,7 @@ typedef struct {
     ScriptVoiceLfo lfo[24];
     ScriptGlobalLfo global_lfo;
     ScriptVoiceTransient trans[24];
+    ScriptFilterEnv filter_env;
 } RslabScript;
 
 void script_init(RslabScript *sc);
