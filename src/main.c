@@ -9,7 +9,7 @@
 #include <strings.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 81
+#define RETRO_SOUND_LAB_VERSION 82
 
 typedef struct {
     SoundRack *rack;
@@ -82,6 +82,26 @@ int main(int argc, char *argv[]) {
             } else {
                 free(stats);
                 fprintf(stderr, "Failed to import SID '%s': %s\n", argv[1], err);
+            }
+        } else if (alen > 4 && (strcasecmp(argv[1] + alen - 4, ".vgz") == 0 ||
+                                strcasecmp(argv[1] + alen - 4, ".vgm") == 0)) {
+            char *rslab_txt = NULL;
+            char title[128] = {0};
+            if (vgmfile_import_to_rslab(argv[1], 0, &rslab_txt, title, sizeof(title), err, sizeof(err))) {
+                if (script_parse_text(script, &rack, rslab_txt, err, sizeof(err))) {
+                    script->script_text = rslab_txt;
+                    script->doc_gen++;
+                    script->loaded = true;
+                    script->running = (script->num_blocks > 0);
+                    snprintf(script->filename, sizeof(script->filename), "%s", argv[1]);
+                    snprintf(script->title, sizeof(script->title), "%s", title[0] ? title : argv[1]);
+                    script_reset_playback(script);
+                } else {
+                    free(rslab_txt);
+                    fprintf(stderr, "Failed to parse imported VGM '%s': %s\n", argv[1], err);
+                }
+            } else {
+                fprintf(stderr, "Failed to import VGM '%s': %s\n", argv[1], err);
             }
         } else if (!script_load_file(script, &rack, argv[1], err, sizeof(err))) {
             fprintf(stderr, "Failed to load script '%s': %s\n", argv[1], err);

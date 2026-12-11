@@ -171,7 +171,10 @@ static void browser_scan_dir(GuiState *gui, const char *dir_path) {
         if (gui->pick_dir_mode) {
             if (!is_dir) continue;
         } else {
-            if (!is_dir && !has_ext(ent->d_name, ".rslab") && !has_ext(ent->d_name, ".sid")) {
+            if (!is_dir && !has_ext(ent->d_name, ".rslab") &&
+                !has_ext(ent->d_name, ".sid") &&
+                !has_ext(ent->d_name, ".vgz") &&
+                !has_ext(ent->d_name, ".vgm")) {
                 continue;
             }
         }
@@ -208,7 +211,7 @@ static void browser_activate_entry(GuiState *gui, CliContext *cli, int idx) {
         browser_scan_dir(gui, full);
     } else {
         char cmd[800], reply[200];
-        snprintf(cmd, sizeof(cmd), "load %s", full);
+        snprintf(cmd, sizeof(cmd), "load \"%s\"", full);
         cli_execute(cli, cmd, reply, sizeof(reply));
         cmd_log_push(gui, reply);
         snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", reply);
@@ -497,7 +500,7 @@ static void execute_reload_after_edit(GuiState *gui, CliContext *cli) {
         return;
     }
     char cmd[820], reply[200];
-    snprintf(cmd, sizeof(cmd), "load %s", gui->confirm_reload_path);
+    snprintf(cmd, sizeof(cmd), "load \"%s\"", gui->confirm_reload_path);
     cli_execute(cli, cmd, reply, sizeof(reply));
     cmd_log_push(gui, reply);
     snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", reply);
@@ -3839,7 +3842,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
 
         char hdr[160];
         snprintf(hdr, sizeof(hdr), "%s: %.52s",
-                 gui->pick_dir_mode ? "CHOOSE OUTPUT DIR" : "LOAD (*.rslab / *.sid)",
+                 gui->pick_dir_mode ? "CHOOSE OUTPUT DIR" : "LOAD (*.rslab / *.sid / *.vgz)",
                  gui->browser_dir);
         draw_text(r, dx + 14, dy + 14, hdr, C_CYAN, 1);
 

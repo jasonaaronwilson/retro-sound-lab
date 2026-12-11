@@ -34,15 +34,22 @@ static int tokenize(char *buf, char *argv[], int max_args) {
     while (*p && argc < max_args) {
         while (*p && (isspace((unsigned char)*p) || *p == ',')) p++;
         if (!*p) break;
-        argv[argc++] = p;
-        while (*p && !isspace((unsigned char)*p) && *p != ',') p++;
-        if (*p) *p++ = '\0';
+        if (*p == '"') {
+            p++;
+            argv[argc++] = p;
+            while (*p && *p != '"') p++;
+            if (*p == '"') *p++ = '\0';
+        } else {
+            argv[argc++] = p;
+            while (*p && !isspace((unsigned char)*p) && *p != ',') p++;
+            if (*p) *p++ = '\0';
+        }
     }
     return argc;
 }
 
 bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) {
-    char copy[256];
+    char copy[1024];
     snprintf(copy, sizeof(copy), "%s", line ? line : "");
 
     char *argv[8];
@@ -635,6 +642,77 @@ bool cli_execute(CliContext *ctx, const char *line, char *out_buf, int out_len) 
             : sidfile_import_auto_to_rslab(argv[1], (int)song, (int)secs, &rslab_txt, &info, NULL, err, sizeof(err));
         if (!ok_conv) {
             if (out_buf) snprintf(out_buf, out_len, "SID error: %s", err);
+            return true;
+        }
+        FILE *f = fopen(argv[2], "wb");
+        if (!f) {
+            free(rslab_txt);
+            if (out_buf) snprintf(out_buf, out_len, "Cannot write '%s'", argv[2]);
+            return true;
+        }
+        fwrite(rslab_txt, 1, strlen(rslab_txt), f);
+        fclose(f);
+        free(rslab_txt);
+        if (out_buf) snprintf(out_buf, out_len, "Converted '%s' -> '%s'", argv[1], argv[2]);
+        return true;
+    }
+
+    if (strcmp(cmd, "loadvgm") == 0 ||
+        (strcmp(cmd, "load") == 0 && argc >= 2 && strlen(argv[1]) > 4 &&
+         (strcasecmp(argv[1] + strlen(argv[1]) - 4, ".vgz") == 0 ||
+          strcasecmp(argv[1] + strlen(argv[1]) - 4, ".vgm") == 0))) {
+        if (argc < 2) {
+            if (out_buf) snprintf(out_buf, out_len, "Usage: loadvgm <file.vgz|.vgm> [secs]");
+            return true;
+        }
+        long secs = 0;
+        if (argc >= 3) parse_num(argv[2], &secs);
+
+        char *rslab_txt = NULL;
+        char title[128] = {0}, err[160] = {0};
+        if (!vgmfile_import_to_rslab(argv[1], (int)secs, &rslab_txt, title, sizeof(title), err, sizeof(err))) {
+            if (out_buf) snprintf(out_buf, out_len, "VGM import failed: %s", err);
+            return true;
+        }
+
+        SDL_LockMutex(ctx->lock);
+        if (ctx->rack->chips[0].type == CHIP_SID) sid_demo_stop(&ctx->rack->chips[0].sid);
+        rack_reset(ctx->rack);
+        script_init(ctx->script);
+        bool ok = script_parse_text(ctx->script, ctx->rack, rslab_txt, err, sizeof(err));
+        if (ok) {
+            ctx->script->script_text = rslab_txt;
+            ctx->script->doc_gen++;
+            ctx->script->loaded = true;
+            ctx->script->running = (ctx->script->num_blocks > 0);
+            snprintf(ctx->script->filename, sizeof(ctx->script->filename), "%s", argv[1]);
+            snprintf(ctx->script->title, sizeof(ctx->script->title), "%s", title[0] ? title : argv[1]);
+            script_reset_playback(ctx->script);
+        } else {
+            free(rslab_txt);
+        }
+        int nblk = ctx->script->num_blocks;
+        SDL_UnlockMutex(ctx->lock);
+
+        if (ok) {
+            if (out_buf) snprintf(out_buf, out_len, "Imported VGM '%s' (%d events)", title[0] ? title : argv[1], nblk);
+        } else {
+            if (out_buf) snprintf(out_buf, out_len, "VGM script error: %s", err);
+        }
+        return true;
+    }
+
+    if (strcmp(cmd, "vgm2rslab") == 0) {
+        if (argc < 3) {
+            if (out_buf) snprintf(out_buf, out_len, "Usage: vgm2rslab <in.vgz|.vgm> <out.rslab> [secs]");
+            return true;
+        }
+        long secs = 0;
+        if (argc >= 4) parse_num(argv[3], &secs);
+        char *rslab_txt = NULL;
+        char title[128] = {0}, err[160] = {0};
+        if (!vgmfile_import_to_rslab(argv[1], (int)secs, &rslab_txt, title, sizeof(title), err, sizeof(err))) {
+            if (out_buf) snprintf(out_buf, out_len, "VGM import failed: %s", err);
             return true;
         }
         FILE *f = fopen(argv[2], "wb");

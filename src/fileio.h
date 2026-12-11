@@ -138,4 +138,19 @@ bool sidfile_inspect_header(
     int warn_len
 );
 
+/*
+ * Read a .vgz (gzipped VGM) or .vgm file (YM2612 + SN76489 PSG) and convert
+ * it into an allocated .rslab script string (`*out_rslab`).
+ * Caller must free(*out_rslab).
+ */
+bool vgmfile_import_to_rslab(
+    const char *path,
+    int seconds,
+    char **out_rslab,
+    char *out_title,
+    int title_len,
+    char *err_buf,
+    int err_len
+);
+
 #endif /* FILEIO_H */

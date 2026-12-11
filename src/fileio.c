@@ -6,6 +6,7 @@
 #include <strings.h>
 #include <stdarg.h>
 #include <math.h>
+#include <zlib.h>
 
 static uint16_t be16(const uint8_t *p) {
     return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
@@ -1678,4 +1679,353 @@ bool sidfile_inspect_header(
     if (out_report) *out_report = sb.data;
     else free(sb.data);
     return (warn_buf == NULL || warn_buf[0] == '\0');
+}
+
+static uint32_t le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static bool vgm_read_all(const char *path, uint8_t **out_buf, size_t *out_len) {
+    gzFile gf = gzopen(path, "rb");
+    if (!gf) return false;
+    size_t cap = 65536, len = 0;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf) { gzclose(gf); return false; }
+    for (;;) {
+        if (len == cap) {
+            if (cap >= 32 * 1024 * 1024) break;
+            cap *= 2;
+            uint8_t *nb = (uint8_t *)realloc(buf, cap);
+            if (!nb) { free(buf); gzclose(gf); return false; }
+            buf = nb;
+        }
+        int n = gzread(gf, buf + len, (unsigned)(cap - len));
+        if (n <= 0) break;
+        len += (size_t)n;
+    }
+    gzclose(gf);
+    *out_buf = buf;
+    *out_len = len;
+    return len >= 0x40;
+}
+
+static void vgm_flush_block(StrBuf *sb, StrBuf *line, uint64_t ms) {
+    if (!line->data || line->len == 0) return;
+    if (line->len > 66) {
+        sb_appendf(sb, "milli(%llu) {\n", (unsigned long long)ms);
+        const char *p = line->data;
+        while (*p) {
+            while (*p == ' ') p++;
+            if (!*p) break;
+            const char *sc = strchr(p, ';');
+            if (!sc) { sb_appendf(sb, "    %s\n", p); break; }
+            sb_appendf(sb, "    %.*s;\n", (int)(sc - p), p);
+            p = sc + 1;
+        }
+        sb_appendf(sb, "}\n");
+    } else {
+        sb_appendf(sb, "milli(%llu) {%s }\n", (unsigned long long)ms, line->data);
+    }
+    line->len = 0;
+    line->data[0] = '\0';
+}
+
+bool vgmfile_import_to_rslab(
+    const char *path,
+    int seconds,
+    char **out_rslab,
+    char *out_title,
+    int title_len,
+    char *err_buf,
+    int err_len
+) {
+    if (out_rslab) *out_rslab = NULL;
+    if (out_title && title_len > 0) out_title[0] = '\0';
+
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    if (!vgm_read_all(path, &buf, &len)) {
+        if (err_buf) snprintf(err_buf, err_len, "Cannot read VGM/VGZ '%s'", path);
+        free(buf);
+        return false;
+    }
+    if (memcmp(buf, "Vgm ", 4) != 0) {
+        if (err_buf) snprintf(err_buf, err_len, "Not a valid VGM/VGZ file");
+        free(buf);
+        return false;
+    }
+
+    uint32_t ver = le32(buf + 0x08);
+    uint32_t sn_clk = le32(buf + 0x0C);
+    uint32_t gd3_off = le32(buf + 0x14);
+    uint32_t tot_samp = le32(buf + 0x18);
+    uint32_t ym_clk = le32(buf + 0x2C);
+    uint32_t data_off = (ver >= 0x150) ? le32(buf + 0x34) : 0x0C;
+    size_t pos = (ver >= 0x150 && data_off != 0) ? (size_t)(0x34 + data_off) : 0x40;
+    if (pos >= len) {
+        if (err_buf) snprintf(err_buf, err_len, "Corrupt VGM data offset");
+        free(buf);
+        return false;
+    }
+
+    char track_title[128] = {0};
+    if (gd3_off > 0 && (size_t)(0x14 + gd3_off + 14) < len &&
+        memcmp(buf + 0x14 + gd3_off, "Gd3 ", 4) == 0) {
+        size_t gp = (size_t)(0x14 + gd3_off + 12);
+        int ti = 0;
+        while (gp + 1 < len && ti < 127) {
+            uint16_t ch = (uint16_t)buf[gp] | ((uint16_t)buf[gp + 1] << 8);
+            gp += 2;
+            if (ch == 0) break;
+            if (ch >= 32 && ch < 127) track_title[ti++] = (char)ch;
+        }
+        track_title[ti] = '\0';
+    }
+    if (!track_title[0]) {
+        const char *sl = strrchr(path, '/');
+        snprintf(track_title, sizeof(track_title), "%s", sl ? sl + 1 : path);
+    }
+    if (out_title && title_len > 0) snprintf(out_title, title_len, "%s", track_title);
+
+    bool has_ym = (ym_clk > 0);
+    bool has_sn = (sn_clk > 0);
+    if (!has_ym && !has_sn) {
+        ym_clk = 7670453;
+        has_ym = true;
+    }
+
+    uint64_t max_samp = 0;
+    if (seconds > 0) {
+        max_samp = (uint64_t)seconds * 44100ULL;
+    } else if (tot_samp > 0 && tot_samp <= 180ULL * 44100ULL) {
+        max_samp = tot_samp;
+    } else {
+        max_samp = 90ULL * 44100ULL;
+    }
+
+    StrBuf sb = {0};
+    sb_appendf(&sb, "// Imported from VGM/VGZ: %s\n", track_title);
+    sb_appendf(&sb, "// YM2612=%u Hz  SN76489=%u Hz\n\n", ym_clk, sn_clk);
+
+    int sn_base = has_ym ? 7 : 1;
+    int dac_voice = has_ym ? (has_sn ? 11 : 7) : 0;
+
+    if (has_ym && has_sn) {
+        sb_appendf(&sb, "chip[0] = YM2612, MONO;\n");
+        sb_appendf(&sb, "chip[1] = SID, MONO;\n");
+        sb_appendf(&sb, "chip[2] = SID, MONO;\n\n");
+    } else if (has_ym) {
+        sb_appendf(&sb, "chip[0] = YM2612, MONO;\n");
+        sb_appendf(&sb, "chip[1] = SID, MONO;\n\n");
+    } else {
+        sb_appendf(&sb, "chip[0] = SID, MONO;\n");
+        sb_appendf(&sb, "chip[1] = SID, MONO;\n\n");
+    }
+
+    sb_appendf(&sb, "vol = MAX_VOLUME;\nstereo = STEREO_ON;\n");
+    if (has_sn) {
+        for (int c = 0; c < 3; c++) {
+            sb_appendf(&sb, "v%d.wave = PULSE; v%d.pw = $0800; v%d.attack = ATK_INSTANT; v%d.decay = DEC_FAST; v%d.sustain = 10; v%d.release = REL_FAST;\n",
+                       sn_base + c, sn_base + c, sn_base + c, sn_base + c, sn_base + c, sn_base + c);
+        }
+        sb_appendf(&sb, "v%d.wave = NOISE; v%d.freq = C5; v%d.attack = ATK_INSTANT; v%d.decay = DEC_FAST; v%d.sustain = 8; v%d.release = REL_FAST;\n",
+                   sn_base + 3, sn_base + 3, sn_base + 3, sn_base + 3, sn_base + 3, sn_base + 3);
+    }
+    if (dac_voice > 0) {
+        sb_appendf(&sb, "v%d.wave = NOISE; v%d.freq = G2; v%d.attack = ATK_INSTANT; v%d.decay = DEC_FAST; v%d.sustain = SUS_ZERO; v%d.release = REL_FAST;\n",
+                   dac_voice, dac_voice, dac_voice, dac_voice, dac_voice, dac_voice);
+    }
+    sb_appendf(&sb, "\n");
+
+    uint16_t ym_fnum[6] = {0};
+    uint8_t  ym_blk[6] = {0}, ym_alg[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+    uint8_t  ym_fb[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF}, ym_pan[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+    uint8_t  ym_ar[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF}, ym_dr[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+    uint8_t  ym_sl[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF}, ym_rr[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+    bool     ym_dirty_f[6] = {0};
+    bool     dac_on = false, dac_gate = false;
+    uint64_t last_dac_samp = 0, dac_off_samp = 0;
+
+    int      sn_latch_ch = 0;
+    bool     sn_latch_vol = false;
+    uint16_t sn_per[4] = {0};
+    uint8_t  sn_vol[4] = {15, 15, 15, 15};
+    bool     sn_gate[4] = {0};
+
+    StrBuf line = {0};
+    uint64_t samp = 0;
+    uint64_t cur_ms = 0;
+
+    while (pos < len && samp < max_samp) {
+        uint8_t op = buf[pos++];
+        uint32_t wait_s = 0;
+
+        if (op == 0x66) {
+            break;
+        } else if (op == 0x50) {
+            if (pos >= len) break;
+            uint8_t v = buf[pos++];
+            if (has_sn) {
+                if (v & 0x80) {
+                    sn_latch_ch = (v >> 5) & 3;
+                    sn_latch_vol = (v >> 4) & 1;
+                    if (sn_latch_vol) {
+                        sn_vol[sn_latch_ch] = v & 0x0F;
+                    } else {
+                        sn_per[sn_latch_ch] = (sn_per[sn_latch_ch] & 0x3F0) | (v & 0x0F);
+                    }
+                } else {
+                    if (sn_latch_vol) sn_vol[sn_latch_ch] = v & 0x0F;
+                    else sn_per[sn_latch_ch] = (sn_per[sn_latch_ch] & 0x00F) | ((uint16_t)(v & 0x3F) << 4);
+                }
+                int c = sn_latch_ch;
+                int vn = sn_base + c;
+                if (!sn_latch_vol && c < 3 && sn_per[c] > 0) {
+                    double hz = (double)sn_clk / (32.0 * (double)sn_per[c]);
+                    if (hz >= 20.0 && hz <= 12000.0) {
+                        sb_appendf(&line, " v%d.freq_hz = %.2fHz;", vn, hz);
+                    }
+                }
+                if (sn_latch_vol) {
+                    bool on = (sn_vol[c] < 15);
+                    if (on) {
+                        sb_appendf(&line, " v%d.sustain = %u;", vn, (unsigned)(15 - sn_vol[c]));
+                    }
+                    if (on != sn_gate[c]) {
+                        sn_gate[c] = on;
+                        sb_appendf(&line, " v%d.gate = %s;", vn, on ? "ON" : "OFF");
+                    }
+                }
+            }
+        } else if (op == 0x52 || op == 0x53) {
+            if (pos + 1 >= len) break;
+            int port = (op == 0x53) ? 1 : 0;
+            uint8_t reg = buf[pos++];
+            uint8_t val = buf[pos++];
+            if (has_ym) {
+                if (port == 0 && reg == 0x2B) {
+                    dac_on = (val & 0x80) != 0;
+                } else if (port == 0 && reg == 0x28) {
+                    int ch = val & 0x07;
+                    if (ch >= 4) ch -= 1;
+                    if (ch >= 0 && ch < 6) {
+                        bool on = ((val >> 4) & 0x0F) != 0;
+                        if (ym_dirty_f[ch] && ym_fnum[ch] > 0) {
+                            double hz = ((double)ym_fnum[ch] * (double)ym_clk) / (144.0 * (double)(1 << (21 - ym_blk[ch])));
+                            if (hz >= 15.0 && hz <= 14000.0) {
+                                sb_appendf(&line, " v%d.freq_hz = %.2fHz;", ch + 1, hz);
+                            }
+                            ym_dirty_f[ch] = false;
+                        }
+                        sb_appendf(&line, " v%d.gate = %s;", ch + 1, on ? "ON" : "OFF");
+                    }
+                } else if (reg >= 0xA0 && reg <= 0xA2) {
+                    int ch = port * 3 + (reg - 0xA0);
+                    ym_fnum[ch] = (ym_fnum[ch] & 0x0700) | val;
+                    double hz = ((double)ym_fnum[ch] * (double)ym_clk) / (144.0 * (double)(1 << (21 - ym_blk[ch])));
+                    if (ym_fnum[ch] > 0 && hz >= 15.0 && hz <= 14000.0) {
+                        sb_appendf(&line, " v%d.freq_hz = %.2fHz;", ch + 1, hz);
+                        ym_dirty_f[ch] = false;
+                    } else {
+                        ym_dirty_f[ch] = true;
+                    }
+                } else if (reg >= 0xA4 && reg <= 0xA6) {
+                    int ch = port * 3 + (reg - 0xA4);
+                    ym_fnum[ch] = (ym_fnum[ch] & 0x00FF) | ((uint16_t)(val & 0x07) << 8);
+                    ym_blk[ch] = (val >> 3) & 0x07;
+                    ym_dirty_f[ch] = true;
+                } else if (reg >= 0xB0 && reg <= 0xB2) {
+                    int ch = port * 3 + (reg - 0xB0);
+                    uint8_t a = val & 0x07, fb = (val >> 3) & 0x07;
+                    if (a != ym_alg[ch]) { ym_alg[ch] = a; sb_appendf(&line, " v%d.algo = %u;", ch + 1, a); }
+                    if (fb != ym_fb[ch]) { ym_fb[ch] = fb; sb_appendf(&line, " v%d.fb = %u;", ch + 1, fb); }
+                } else if (reg >= 0xB4 && reg <= 0xB6) {
+                    int ch = port * 3 + (reg - 0xB4);
+                    uint8_t p = val & 0xC0;
+                    if (p != ym_pan[ch]) {
+                        ym_pan[ch] = p;
+                        const char *ps = (p == 0x80) ? "PAN_LEFT" : (p == 0x40 ? "PAN_RIGHT" : "PAN_CENTER");
+                        sb_appendf(&line, " v%d.pan = %s;", ch + 1, ps);
+                    }
+                } else if (reg >= 0x5C && reg <= 0x8E && (reg & 0x0C) == 0x0C && (reg & 3) < 3) {
+                    int ch = port * 3 + (reg & 3);
+                    uint8_t grp = reg & 0xF0;
+                    if (grp == 0x50) {
+                        uint8_t ar = (val & 0x1F) >> 1;
+                        if (ar != ym_ar[ch]) { ym_ar[ch] = ar; sb_appendf(&line, " v%d.attack = %u;", ch + 1, 15 - ar); }
+                    } else if (grp == 0x60) {
+                        uint8_t dr = (val & 0x1F) >> 1;
+                        if (dr != ym_dr[ch]) { ym_dr[ch] = dr; sb_appendf(&line, " v%d.decay = %u;", ch + 1, 15 - dr); }
+                    } else if (grp == 0x80) {
+                        uint8_t sl = 15 - ((val >> 4) & 0x0F);
+                        uint8_t rr = 15 - (val & 0x0F);
+                        if (sl != ym_sl[ch]) { ym_sl[ch] = sl; sb_appendf(&line, " v%d.sustain = %u;", ch + 1, sl); }
+                        if (rr != ym_rr[ch]) { ym_rr[ch] = rr; sb_appendf(&line, " v%d.release = %u;", ch + 1, rr); }
+                    }
+                }
+            }
+        } else if (op == 0x61) {
+            if (pos + 1 >= len) break;
+            wait_s = (uint32_t)buf[pos] | ((uint32_t)buf[pos + 1] << 8);
+            pos += 2;
+        } else if (op == 0x62) {
+            wait_s = 735;
+        } else if (op == 0x63) {
+            wait_s = 882;
+        } else if (op >= 0x70 && op <= 0x7F) {
+            wait_s = (uint32_t)(op & 0x0F) + 1;
+        } else if (op >= 0x80 && op <= 0x8F) {
+            wait_s = (uint32_t)(op & 0x0F);
+            if (dac_voice > 0 && dac_on && (samp == 0 || (samp - last_dac_samp) > 1800)) {
+                if (!dac_gate) {
+                    sb_appendf(&line, " v%d.gate = ON;", dac_voice);
+                    dac_gate = true;
+                }
+                dac_off_samp = samp + 882;
+            }
+            last_dac_samp = samp;
+        } else if (op == 0x67) {
+            if (pos + 6 > len) break;
+            uint32_t bsz = le32(buf + pos + 2);
+            pos += 6 + bsz;
+        } else if (op == 0xE0) {
+            pos += 4;
+        } else if (op == 0x4F) {
+            pos += 1;
+        } else if (op >= 0x51 && op <= 0x5F) {
+            pos += 2;
+        } else if (op >= 0x30 && op <= 0x4E) {
+            pos += 1;
+        } else if (op >= 0xA0 && op <= 0xBF) {
+            pos += 2;
+        } else if (op >= 0xC0 && op <= 0xDF) {
+            pos += 3;
+        } else if (op >= 0xE1) {
+            pos += 4;
+        }
+
+        if (wait_s > 0) {
+            samp += wait_s;
+            if (dac_gate && samp >= dac_off_samp) {
+                sb_appendf(&line, " v%d.gate = OFF;", dac_voice);
+                dac_gate = false;
+            }
+            uint64_t next_ms = (samp * 1000ULL) / 44100ULL;
+            if (next_ms > cur_ms) {
+                vgm_flush_block(&sb, &line, cur_ms);
+                cur_ms = next_ms;
+            }
+        }
+    }
+
+    vgm_flush_block(&sb, &line, cur_ms);
+    uint64_t end_ms = (samp * 1000ULL) / 44100ULL;
+    if (end_ms == 0) end_ms = 1000;
+    sb_appendf(&sb, "\nloop_milli = %llu;\n", (unsigned long long)end_ms);
+
+    free(line.data);
+    free(buf);
+    *out_rslab = sb.data;
+    return sb.data != NULL;
 }

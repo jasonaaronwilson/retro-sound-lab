@@ -1,6 +1,6 @@
 CC      = clang
 CFLAGS  = -Wall -Wextra -O2 -std=c11 -MMD -MP $(shell pkg-config --cflags sdl2)
-LDFLAGS = $(shell pkg-config --libs sdl2) -lm
+LDFLAGS = $(shell pkg-config --libs sdl2) -lm -lz
 
 SRCS    = src/main.c src/sid.c src/ym.c src/rack.c src/cli.c src/gui.c src/script.c src/cpu6502.c src/fileio.c
 OBJS    = $(SRCS:.c=.o)
@@ -23,7 +23,7 @@ run: $(TARGET)
 	./$(TARGET)
 
 test: $(CORE_OBJS) tests/test_suite.c
-	$(CC) $(CFLAGS) -Isrc tests/test_suite.c $(CORE_OBJS) -lm -o $(TEST_BIN)
+	$(CC) $(CFLAGS) -Isrc tests/test_suite.c $(CORE_OBJS) -lm -lz -o $(TEST_BIN)
 	./$(TEST_BIN)
 
 clean:
