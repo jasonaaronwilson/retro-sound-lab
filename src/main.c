@@ -9,7 +9,7 @@
 #include <strings.h>
 #include <stdbool.h>
 
-#define RETRO_SOUND_LAB_VERSION 92
+#define RETRO_SOUND_LAB_VERSION 94
 
 typedef struct {
     SoundRack *rack;
@@ -171,10 +171,8 @@ int main(int argc, char *argv[]) {
         for (int v = 0; v < tv - 1; v++) {
             int c_idx = 0, lv = 0;
             if (rack_map_voice(&rack, v, &c_idx, &lv)) {
-                ym_set_algo(&rack.chips[c_idx].ym, lv, 4);
-                ym_set_feedback(&rack.chips[c_idx].ym, lv, 2);
+                ym_apply_patch(&rack.chips[c_idx].ym, lv, 0);
             }
-            rack_set_voice_adsr(&rack, v, 0, 5, 10, 5);
             uint8_t pan = (v % 3 == 0) ? 96 : ((v % 3 == 1) ? 128 : 160);
             rack_set_voice_pan(&rack, v, pan);
         }

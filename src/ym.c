@@ -285,50 +285,77 @@ void ym_set_feedback(YmChip *ym, int v, uint8_t fb) {
 
 void ym_apply_patch(YmChip *ym, int v, int patch_id) {
     if (v < 0 || v >= 6) return;
+    /* Note: ym->fm[v].ops[op] uses YM register polarity:
+     * ar: 31=instant .. 0=slowest, dr: 31=fastest .. 0=slowest (wait: a4=(31-ar)>>1, d4=(31-dr)>>1)
+     * sl: 0=max sustain .. 15=zero sustain, rr: 0=fastest .. 15=slowest (r4=15-rr) */
     if (patch_id == 1) {
-        /* Handbell: inharmonic FM ratios (mul=3,7) with natural bell ring decay */
+        /* Handbell: pure crystalline FM bell (3:1 + 7:2), fast strike + long ~1.5s ring */
+        ym->fm[v].algo = 4;
+        ym->fm[v].feedback = 0;
+        const uint8_t muls[4] = { 3, 1, 7, 2 };
+        const uint8_t tls[4]  = { 24, 0, 32, 14 };
+        const uint8_t drs[4]  = { 19, 9, 17, 11 };
+        const uint8_t sls[4]  = { 15, 15, 15, 15 };
+        const uint8_t rrs[4]  = { 7, 5, 7, 6 };
+        for (int op = 0; op < 4; op++) {
+            ym->fm[v].ops[op].mul = muls[op];
+            ym->fm[v].ops[op].tl  = tls[op];
+            ym->fm[v].ops[op].ar  = 31;
+            ym->fm[v].ops[op].dr  = drs[op];
+            ym->fm[v].ops[op].sl  = sls[op];
+            ym->fm[v].ops[op].rr  = rrs[op];
+        }
+    } else if (patch_id == 2) {
+        /* FM Bass: punchy attack transient settling into warm fundamental */
+        ym->fm[v].algo = 4;
+        ym->fm[v].feedback = 3;
+        const uint8_t muls[4] = { 1, 1, 2, 1 };
+        const uint8_t tls[4]  = { 20, 0, 26, 2 };
+        const uint8_t drs[4]  = { 19, 15, 17, 15 };
+        const uint8_t sls[4]  = { 12, 4, 14, 4 };
+        const uint8_t rrs[4]  = { 8, 8, 8, 8 };
+        for (int op = 0; op < 4; op++) {
+            ym->fm[v].ops[op].mul = muls[op];
+            ym->fm[v].ops[op].tl  = tls[op];
+            ym->fm[v].ops[op].ar  = 31;
+            ym->fm[v].ops[op].dr  = drs[op];
+            ym->fm[v].ops[op].sl  = sls[op];
+            ym->fm[v].ops[op].rr  = rrs[op];
+        }
+    } else if (patch_id == 3) {
+        /* Synth Lead: bright Genesis/DX lead */
+        ym->fm[v].algo = 4;
+        ym->fm[v].feedback = 4;
+        const uint8_t muls[4] = { 1, 1, 2, 1 };
+        const uint8_t tls[4]  = { 22, 0, 28, 2 };
+        const uint8_t drs[4]  = { 21, 23, 19, 23 };
+        const uint8_t sls[4]  = { 5, 3, 7, 3 };
+        const uint8_t rrs[4]  = { 8, 8, 8, 8 };
+        for (int op = 0; op < 4; op++) {
+            ym->fm[v].ops[op].mul = muls[op];
+            ym->fm[v].ops[op].tl  = tls[op];
+            ym->fm[v].ops[op].ar  = 31;
+            ym->fm[v].ops[op].dr  = drs[op];
+            ym->fm[v].ops[op].sl  = sls[op];
+            ym->fm[v].ops[op].rr  = rrs[op];
+        }
+    } else {
+        /* E-Piano: warm Rhodes body (1:1) + gentle chime tine (4:1, no high-freq aliasing) */
         ym->fm[v].algo = 4;
         ym->fm[v].feedback = 1;
-        uint8_t muls[4] = { 3, 1, 7, 1 };
-        uint8_t tls[4]  = { 16, 0, 20, 2 };
+        const uint8_t muls[4] = { 1, 1, 4, 1 };
+        const uint8_t tls[4]  = { 26, 1, 30, 3 };
+        const uint8_t drs[4]  = { 19, 15, 21, 15 };
+        const uint8_t sls[4]  = { 13, 5, 15, 6 };
+        const uint8_t rrs[4]  = { 8, 7, 8, 7 };
         for (int op = 0; op < 4; op++) {
             ym->fm[v].ops[op].mul = muls[op];
             ym->fm[v].ops[op].tl  = tls[op];
+            ym->fm[v].ops[op].ar  = 31;
+            ym->fm[v].ops[op].dr  = drs[op];
+            ym->fm[v].ops[op].sl  = sls[op];
+            ym->fm[v].ops[op].rr  = rrs[op];
         }
-        ym_set_voice_adsr(ym, v, 0, 7, 0, 7);
-    } else if (patch_id == 2) {
-        /* FM Bass: punchy low-end */
-        ym->fm[v].algo = 4;
-        ym->fm[v].feedback = 5;
-        uint8_t muls[4] = { 1, 1, 2, 1 };
-        uint8_t tls[4]  = { 16, 0, 22, 2 };
-        for (int op = 0; op < 4; op++) {
-            ym->fm[v].ops[op].mul = muls[op];
-            ym->fm[v].ops[op].tl  = tls[op];
-        }
-        ym_set_voice_adsr(ym, v, 0, 3, 8, 3);
-    } else if (patch_id == 3) {
-        /* Synth Lead: bright FM saw-like */
-        ym->fm[v].algo = 4;
-        ym->fm[v].feedback = 6;
-        uint8_t muls[4] = { 1, 1, 1, 1 };
-        uint8_t tls[4]  = { 14, 0, 18, 0 };
-        for (int op = 0; op < 4; op++) {
-            ym->fm[v].ops[op].mul = muls[op];
-            ym->fm[v].ops[op].tl  = tls[op];
-        }
-        ym_set_voice_adsr(ym, v, 0, 4, 12, 4);
-    } else {
-        /* E-Piano: warm 2x2-op FM */
-        ym->fm[v].algo = 4;
-        ym->fm[v].feedback = 2;
-        uint8_t muls[4] = { 2, 1, 2, 1 };
-        uint8_t tls[4]  = { 24, 2, 24, 2 };
-        for (int op = 0; op < 4; op++) {
-            ym->fm[v].ops[op].mul = muls[op];
-            ym->fm[v].ops[op].tl  = tls[op];
-        }
-        ym_set_voice_adsr(ym, v, 0, 5, 10, 5);
     }
 }
 
