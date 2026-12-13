@@ -11,7 +11,8 @@ typedef enum {
     MIDI_EV_PITCHBEND,
     MIDI_EV_CC,
     MIDI_EV_START,
-    MIDI_EV_STOP
+    MIDI_EV_STOP,
+    MIDI_EV_RECORD
 } MidiEventType;
 
 typedef struct {
@@ -28,6 +29,8 @@ typedef struct {
     int   in_port;
     bool  connected;
     int   port_count;
+    int   daw_port;         /* source port id of DAW Port if found, else -1 */
+    bool  debug_log;        /* log incoming MIDI events to stderr */
     char  device_name[64];
 } MidiState;
 

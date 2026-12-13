@@ -166,6 +166,9 @@ typedef struct {
     #define GUI_MAX_JAM_EVENTS 1024
     JamEvent      jam_events[GUI_MAX_JAM_EVENTS];
     int           jam_event_count;
+    uint8_t       jam_rec_pad_ch;
+    uint8_t       jam_rec_pad_note;
+    bool          jam_rec_pad_learn;
 } GuiState;
 
 bool gui_init(GuiState *gui);

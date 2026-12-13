@@ -523,6 +523,8 @@ bool gui_init(GuiState *gui) {
     for (int i = 0; i < 24; i++) gui->midi_voice_note[i] = -1;
     gui->jam_metronome = true;
     gui->jam_leadin = true;
+    gui->jam_rec_pad_ch = 9;    /* MIDI Ch 10 (drum pads) */
+    gui->jam_rec_pad_note = 43; /* Pad 8 (Bank A top-right) */
     for (int s = 0; s < 16; s++) {
         gui->seq_note[0][s] = 0; /* C3 */
         gui->seq_note[1][s] = 5; /* C4 */
@@ -1195,14 +1197,17 @@ static void gui_poll_midi_and_jam(GuiState *gui, CliContext *cli) {
 
     for (int i = 0; i < n; i++) {
         MidiEvent *ev = &evs[i];
+        if (ev->type == MIDI_EV_RECORD) {
+            SDL_UnlockMutex(cli->lock);
+            if (gui->jam_state == JAM_IDLE) gui_start_jam_record(gui, cli);
+            else gui_stop_jam_record(gui, cli);
+            SDL_LockMutex(cli->lock);
+            continue;
+        }
         if (ev->type == MIDI_EV_START) {
             SDL_UnlockMutex(cli->lock);
-            if (gui->mode == GUI_MODE_CREATE) {
-                if (gui->jam_state == JAM_IDLE) gui_start_jam_record(gui, cli);
-                else gui_stop_jam_record(gui, cli);
-            } else {
-                gui_toggle_play_pause(gui, cli);
-            }
+            if (gui->jam_state != JAM_IDLE) gui_stop_jam_record(gui, cli);
+            else gui_toggle_play_pause(gui, cli);
             SDL_LockMutex(cli->lock);
             continue;
         }
@@ -1214,28 +1219,65 @@ static void gui_poll_midi_and_jam(GuiState *gui, CliContext *cli) {
             continue;
         }
         if (ev->type == MIDI_EV_NOTE_ON) {
+            if (gui->jam_rec_pad_learn) {
+                gui->jam_rec_pad_ch = ev->channel;
+                gui->jam_rec_pad_note = ev->note;
+                gui->jam_rec_pad_learn = false;
+                snprintf(gui->status_msg, sizeof(gui->status_msg),
+                         "Dedicated REC pad bound to Ch%u Note #%u!",
+                         (unsigned)(ev->channel + 1), (unsigned)ev->note);
+                continue;
+            }
+            if (ev->channel == gui->jam_rec_pad_ch && ev->note == gui->jam_rec_pad_note) {
+                SDL_UnlockMutex(cli->lock);
+                if (gui->jam_state == JAM_IDLE) gui_start_jam_record(gui, cli);
+                else gui_stop_jam_record(gui, cli);
+                SDL_LockMutex(cli->lock);
+                continue;
+            }
             bool is_drum = (ev->channel == 9);
             int target_v = -1;
             if (is_drum) {
                 target_v = tv - 1;
-                rack_set_voice_wave(cli->rack, target_v, ev->note >= 38 ? SID_CTRL_NOISE : SID_CTRL_TRI);
-                rack_set_voice_freq_hz(cli->rack, target_v, ev->note >= 38 ? 523.25 : 55.0);
+                int c_idx = 0, lv = 0;
+                if (rack_map_voice(cli->rack, target_v, &c_idx, &lv) && cli->rack->chips[c_idx].type != CHIP_SID) {
+                    if (ev->note < 38) {
+                        ym_set_algo(&cli->rack->chips[c_idx].ym, lv, 4);
+                        ym_set_feedback(&cli->rack->chips[c_idx].ym, lv, 6);
+                        rack_set_voice_adsr(cli->rack, target_v, 15, 2, 0, 2);
+                        rack_set_voice_freq_hz(cli->rack, target_v, 55.0);
+                    } else if (ev->note <= 40) {
+                        ym_set_algo(&cli->rack->chips[c_idx].ym, lv, 0);
+                        ym_set_feedback(&cli->rack->chips[c_idx].ym, lv, 7);
+                        rack_set_voice_adsr(cli->rack, target_v, 15, 3, 0, 2);
+                        rack_set_voice_freq_hz(cli->rack, target_v, 220.0);
+                    } else {
+                        ym_set_algo(&cli->rack->chips[c_idx].ym, lv, 7);
+                        ym_set_feedback(&cli->rack->chips[c_idx].ym, lv, 7);
+                        rack_set_voice_adsr(cli->rack, target_v, 15, 1, 0, 1);
+                        rack_set_voice_freq_hz(cli->rack, target_v, 880.0);
+                    }
+                } else {
+                    rack_set_voice_wave(cli->rack, target_v, ev->note >= 38 ? SID_CTRL_NOISE : SID_CTRL_TRI);
+                    rack_set_voice_freq_hz(cli->rack, target_v, ev->note >= 38 ? 523.25 : 55.0);
+                }
                 rack_set_voice_gate(cli->rack, target_v, true);
                 snprintf(gui->midi_last_note, sizeof(gui->midi_last_note), "PAD %u", ev->note);
             } else {
-                for (int k = 0; k < tv; k++) {
-                    int cand = (gui->active_voice + k) % tv;
+                int key_tv = (tv > 1) ? (tv - 1) : tv;
+                for (int k = 0; k < key_tv; k++) {
+                    int cand = (gui->active_voice + k) % key_tv;
                     if (gui->midi_voice_note[cand] == ev->note) { target_v = cand; break; }
                 }
                 if (target_v < 0) {
-                    for (int k = 0; k < tv; k++) {
-                        int cand = (gui->active_voice + k) % tv;
+                    for (int k = 0; k < key_tv; k++) {
+                        int cand = (gui->active_voice + k) % key_tv;
                         if (gui->midi_voice_note[cand] < 0) { target_v = cand; break; }
                     }
                 }
                 if (target_v < 0) {
                     target_v = 0;
-                    for (int k = 1; k < tv; k++) {
+                    for (int k = 1; k < key_tv; k++) {
                         if (gui->midi_voice_age[k] < gui->midi_voice_age[target_v]) target_v = k;
                     }
                 }
@@ -1252,6 +1294,9 @@ static void gui_poll_midi_and_jam(GuiState *gui, CliContext *cli) {
                 gui->jam_events[gui->jam_event_count++] = (JamEvent){ bt, target_v, ev->note, true, is_drum };
             }
         } else if (ev->type == MIDI_EV_NOTE_OFF) {
+            if (ev->channel == gui->jam_rec_pad_ch && ev->note == gui->jam_rec_pad_note) {
+                continue;
+            }
             bool is_drum = (ev->channel == 9);
             if (is_drum) {
                 int target_v = tv - 1;
@@ -2707,6 +2752,14 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 return true;
             }
             /* MIDI Jam Recorder controls (y=398..496) */
+            if (pt_in(mx, my, 780, 404, 234, 22)) {
+                gui->jam_rec_pad_learn = !gui->jam_rec_pad_learn;
+                if (gui->jam_rec_pad_learn) {
+                    snprintf(gui->status_msg, sizeof(gui->status_msg),
+                             "Tap any pad on your MIDI controller to bind REC start/stop...");
+                }
+                return true;
+            }
             if (pt_in(mx, my, 24, 434, 96, 26)) {
                 if (gui->jam_state == JAM_IDLE) gui_start_jam_record(gui, cli);
                 else gui_stop_jam_record(gui, cli);
@@ -3996,6 +4049,17 @@ void gui_render(GuiState *gui, CliContext *cli) {
             snprintf(mid_lbl, sizeof(mid_lbl), "MIDI: (No USB controller detected)");
         }
         draw_text(r, 200, 408, mid_lbl, gui->midi.connected ? C_CYAN : C_DIM, 1);
+
+        fill_rect(r, 780, 404, 234, 22, gui->jam_rec_pad_learn ? (Color){120, 75, 20, 255} : C_ACCENT);
+        draw_rect(r, 780, 404, 234, 22, gui->jam_rec_pad_learn ? C_AMBER : C_CYAN);
+        char pad_lbl[40];
+        if (gui->jam_rec_pad_learn) {
+            snprintf(pad_lbl, sizeof(pad_lbl), "TAP ANY PAD TO BIND...");
+        } else {
+            snprintf(pad_lbl, sizeof(pad_lbl), "REC PAD: CH%u #%u [LEARN]",
+                     (unsigned)(gui->jam_rec_pad_ch + 1), (unsigned)gui->jam_rec_pad_note);
+        }
+        draw_text(r, 790, 411, pad_lbl, gui->jam_rec_pad_learn ? C_AMBER : C_TEXT, 1);
 
         bool rec_active = (gui->jam_state != JAM_IDLE);
         fill_rect(r, 24, 434, 96, 26, rec_active ? (Color){145, 32, 45, 255} : (Color){24, 95, 55, 255});

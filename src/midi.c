@@ -23,6 +23,7 @@ bool midi_init(MidiState *m) {
     m->seq = seq;
     m->client_id = snd_seq_client_id(seq);
     m->in_port = port;
+    m->daw_port = -1;
 
     snd_seq_client_info_t *cinfo = NULL;
     snd_seq_port_info_t *pinfo = NULL;
@@ -48,10 +49,16 @@ bool midi_init(MidiState *m) {
             if ((caps & need) != need) continue;
 
             int pid = snd_seq_port_info_get_port(pinfo);
+            const char *pname = snd_seq_port_info_get_name(pinfo);
             if (snd_seq_connect_from(seq, m->in_port, cid, pid) >= 0) {
                 if (!m->connected && cname && cname[0]) {
                     snprintf(m->device_name, sizeof(m->device_name), "%s", cname);
                 }
+                if (m->daw_port < 0 && pname && strstr(pname, "DAW") != NULL) {
+                    m->daw_port = pid;
+                }
+                fprintf(stderr, "MIDI connected: %d:%d (%s - %s)\n",
+                        cid, pid, cname ? cname : "?", pname ? pname : "?");
                 m->connected = true;
                 m->port_count++;
             }
@@ -86,6 +93,18 @@ int midi_poll(MidiState *m, MidiEvent *out_events, int max_events) {
 
         switch (ev->type) {
             case SND_SEQ_EVENT_NOTEON:
+                if (m->debug_log) {
+                    fprintf(stderr, "MIDI port=%d NoteOn ch=%u note=%u vel=%u\n",
+                            ev->source.port, ev->data.note.channel, ev->data.note.note, ev->data.note.velocity);
+                }
+                if (m->daw_port >= 0 && ev->source.port == m->daw_port) {
+                    if (ev->data.note.velocity > 0) {
+                        if (ev->data.note.note == 93) { me.type = MIDI_EV_STOP; out_events[count++] = me; }
+                        else if (ev->data.note.note == 94) { me.type = MIDI_EV_START; out_events[count++] = me; }
+                        else if (ev->data.note.note == 95) { me.type = MIDI_EV_RECORD; out_events[count++] = me; }
+                    }
+                    break;
+                }
                 me.channel = ev->data.note.channel;
                 me.note = ev->data.note.note;
                 me.velocity = ev->data.note.velocity;
@@ -93,6 +112,11 @@ int midi_poll(MidiState *m, MidiEvent *out_events, int max_events) {
                 out_events[count++] = me;
                 break;
             case SND_SEQ_EVENT_NOTEOFF:
+                if (m->debug_log) {
+                    fprintf(stderr, "MIDI port=%d NoteOff ch=%u note=%u vel=%u\n",
+                            ev->source.port, ev->data.note.channel, ev->data.note.note, ev->data.note.velocity);
+                }
+                if (m->daw_port >= 0 && ev->source.port == m->daw_port) break;
                 me.channel = ev->data.note.channel;
                 me.note = ev->data.note.note;
                 me.velocity = ev->data.note.velocity;
@@ -100,28 +124,63 @@ int midi_poll(MidiState *m, MidiEvent *out_events, int max_events) {
                 out_events[count++] = me;
                 break;
             case SND_SEQ_EVENT_PITCHBEND:
+                if (m->debug_log) {
+                    fprintf(stderr, "MIDI port=%d PitchBend ch=%u val=%d\n",
+                            ev->source.port, ev->data.control.channel, ev->data.control.value);
+                }
                 me.type = MIDI_EV_PITCHBEND;
                 me.channel = ev->data.control.channel;
                 me.value = ev->data.control.value;
                 out_events[count++] = me;
                 break;
             case SND_SEQ_EVENT_CONTROLLER:
+                if (m->debug_log) {
+                    fprintf(stderr, "MIDI port=%d CC ch=%u cc=%u val=%d\n",
+                            ev->source.port, ev->data.control.channel, ev->data.control.param, ev->data.control.value);
+                }
+                if (ev->data.control.value > 0 &&
+                    (ev->source.port == m->daw_port || ev->data.control.param >= 115)) {
+                    if (ev->data.control.param == 76) { me.type = MIDI_EV_START; out_events[count++] = me; break; }
+                    if (ev->data.control.param == 77) { me.type = MIDI_EV_RECORD; out_events[count++] = me; break; }
+                    if (ev->data.control.param == 117) { me.type = MIDI_EV_STOP; out_events[count++] = me; break; }
+                    if (ev->data.control.param == 118) { me.type = MIDI_EV_START; out_events[count++] = me; break; }
+                    if (ev->data.control.param == 119) { me.type = MIDI_EV_RECORD; out_events[count++] = me; break; }
+                }
                 me.type = MIDI_EV_CC;
                 me.channel = ev->data.control.channel;
                 me.note = (uint8_t)ev->data.control.param;
                 me.value = ev->data.control.value;
                 out_events[count++] = me;
                 break;
+            case SND_SEQ_EVENT_SYSEX: {
+                const uint8_t *sx = (const uint8_t *)ev->data.ext.ptr;
+                unsigned int slen = ev->data.ext.len;
+                if (m->debug_log) {
+                    fprintf(stderr, "MIDI port=%d SysEx (%u bytes):", ev->source.port, slen);
+                    for (unsigned int k = 0; k < slen && k < 16; k++) fprintf(stderr, " %02X", sx[k]);
+                    fprintf(stderr, "\n");
+                }
+                /* MMC: F0 7F <id> 06 <cmd> F7 */
+                if (slen >= 6 && sx[0] == 0xF0 && sx[1] == 0x7F && sx[3] == 0x06) {
+                    if (sx[4] == 0x01) { me.type = MIDI_EV_STOP; out_events[count++] = me; }
+                    else if (sx[4] == 0x02 || sx[4] == 0x03) { me.type = MIDI_EV_START; out_events[count++] = me; }
+                    else if (sx[4] == 0x06) { me.type = MIDI_EV_RECORD; out_events[count++] = me; }
+                }
+                break;
+            }
             case SND_SEQ_EVENT_START:
             case SND_SEQ_EVENT_CONTINUE:
+                if (m->debug_log) fprintf(stderr, "MIDI port=%d Start/Continue\n", ev->source.port);
                 me.type = MIDI_EV_START;
                 out_events[count++] = me;
                 break;
             case SND_SEQ_EVENT_STOP:
+                if (m->debug_log) fprintf(stderr, "MIDI port=%d Stop\n", ev->source.port);
                 me.type = MIDI_EV_STOP;
                 out_events[count++] = me;
                 break;
             default:
+                if (m->debug_log) fprintf(stderr, "MIDI port=%d Event type=%d\n", ev->source.port, ev->type);
                 break;
         }
     }
