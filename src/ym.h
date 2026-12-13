@@ -82,6 +82,7 @@ void   ym_set_voice_adsr(YmChip *ym, int v, uint8_t a, uint8_t d, uint8_t s, uin
 void   ym_set_voice_pan(YmChip *ym, int v, uint8_t pan); /* 0=L, 128=C, 255=R */
 void   ym_set_algo(YmChip *ym, int v, uint8_t algo);
 void   ym_set_feedback(YmChip *ym, int v, uint8_t fb);
+void   ym_apply_patch(YmChip *ym, int v, int patch_id); /* 0=E-Piano, 1=Handbell, 2=FM Bass, 3=Synth Lead */
 
 void ym_render_stereo(YmChip *ym, float *out_lr, int num_frames);
 

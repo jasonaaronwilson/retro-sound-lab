@@ -283,6 +283,55 @@ void ym_set_feedback(YmChip *ym, int v, uint8_t fb) {
     if (v >= 0 && v < 6) ym->fm[v].feedback = fb & 0x07;
 }
 
+void ym_apply_patch(YmChip *ym, int v, int patch_id) {
+    if (v < 0 || v >= 6) return;
+    if (patch_id == 1) {
+        /* Handbell: inharmonic FM ratios (mul=3,7) with natural bell ring decay */
+        ym->fm[v].algo = 4;
+        ym->fm[v].feedback = 1;
+        uint8_t muls[4] = { 3, 1, 7, 1 };
+        uint8_t tls[4]  = { 16, 0, 20, 2 };
+        for (int op = 0; op < 4; op++) {
+            ym->fm[v].ops[op].mul = muls[op];
+            ym->fm[v].ops[op].tl  = tls[op];
+        }
+        ym_set_voice_adsr(ym, v, 0, 7, 0, 7);
+    } else if (patch_id == 2) {
+        /* FM Bass: punchy low-end */
+        ym->fm[v].algo = 4;
+        ym->fm[v].feedback = 5;
+        uint8_t muls[4] = { 1, 1, 2, 1 };
+        uint8_t tls[4]  = { 16, 0, 22, 2 };
+        for (int op = 0; op < 4; op++) {
+            ym->fm[v].ops[op].mul = muls[op];
+            ym->fm[v].ops[op].tl  = tls[op];
+        }
+        ym_set_voice_adsr(ym, v, 0, 3, 8, 3);
+    } else if (patch_id == 3) {
+        /* Synth Lead: bright FM saw-like */
+        ym->fm[v].algo = 4;
+        ym->fm[v].feedback = 6;
+        uint8_t muls[4] = { 1, 1, 1, 1 };
+        uint8_t tls[4]  = { 14, 0, 18, 0 };
+        for (int op = 0; op < 4; op++) {
+            ym->fm[v].ops[op].mul = muls[op];
+            ym->fm[v].ops[op].tl  = tls[op];
+        }
+        ym_set_voice_adsr(ym, v, 0, 4, 12, 4);
+    } else {
+        /* E-Piano: warm 2x2-op FM */
+        ym->fm[v].algo = 4;
+        ym->fm[v].feedback = 2;
+        uint8_t muls[4] = { 2, 1, 2, 1 };
+        uint8_t tls[4]  = { 24, 2, 24, 2 };
+        for (int op = 0; op < 4; op++) {
+            ym->fm[v].ops[op].mul = muls[op];
+            ym->fm[v].ops[op].tl  = tls[op];
+        }
+        ym_set_voice_adsr(ym, v, 0, 5, 10, 5);
+    }
+}
+
 static float step_ym_env(int *state, float *lvl, uint8_t a4, uint8_t d4, uint8_t s4, uint8_t r4, float dt) {
     float s_lvl = (float)s4 / 15.0f;
     switch (*state) {

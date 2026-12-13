@@ -1010,11 +1010,196 @@ static void gui_reimport_analysis(GuiState *gui, CliContext *cli) {
     snprintf(gui->status_msg, sizeof(gui->status_msg), "%s", reply);
 }
 
+static const char *JAM_INSTR_NAMES[4] = {"E-PIANO", "HANDBELL", "BASS", "LEAD"};
+static const char *JAM_PATCH_SYMS[4]  = {"EPIANO", "HANDBELL", "BASS", "LEAD"};
+
+static void gui_apply_live_patch(GuiState *gui, CliContext *cli) {
+    SDL_LockMutex(cli->lock);
+    int tv = rack_total_voices(cli->rack);
+    int key_tv = (tv > 1) ? (tv - 1) : tv;
+    for (int v = 0; v < key_tv; v++) {
+        int c_idx = 0, lv = 0;
+        if (rack_map_voice(cli->rack, v, &c_idx, &lv)) {
+            if (cli->rack->chips[c_idx].type == CHIP_SID) {
+                if (gui->jam_cur_instr == 1) {
+                    rack_set_voice_wave(cli->rack, v, SID_CTRL_TRI);
+                    rack_set_voice_adsr(cli->rack, v, 0, 7, 0, 7);
+                } else if (gui->jam_cur_instr == 2) {
+                    rack_set_voice_wave(cli->rack, v, SID_CTRL_SAW);
+                    rack_set_voice_adsr(cli->rack, v, 0, 4, 9, 4);
+                } else if (gui->jam_cur_instr == 3) {
+                    rack_set_voice_wave(cli->rack, v, SID_CTRL_PULSE);
+                    rack_set_voice_adsr(cli->rack, v, 0, 4, 12, 4);
+                } else {
+                    rack_set_voice_wave(cli->rack, v, SID_CTRL_PULSE);
+                    rack_set_voice_adsr(cli->rack, v, 0, 5, 10, 5);
+                }
+            } else {
+                ym_apply_patch(&cli->rack->chips[c_idx].ym, lv, gui->jam_cur_instr);
+            }
+        }
+    }
+    SDL_UnlockMutex(cli->lock);
+}
+
+static void gui_bake_jam_tracks(GuiState *gui, CliContext *cli) {
+    int used_tracks = 0, active_tracks = 0, total_ev = 0;
+    double max_beat = 0.0;
+    for (int t = 0; t < GUI_MAX_JAM_TRACKS; t++) {
+        if (!gui->jam_tracks[t].used) continue;
+        used_tracks++;
+        if (gui->jam_tracks[t].muted) continue;
+        active_tracks++;
+        total_ev += gui->jam_tracks[t].event_count;
+        if (gui->jam_tracks[t].event_count > 0) {
+            double b = gui->jam_tracks[t].events[gui->jam_tracks[t].event_count - 1].beat;
+            if (b > max_beat) max_beat = b;
+        }
+    }
+
+    SDL_LockMutex(cli->lock);
+    SoundRack snap = *cli->rack;
+    SDL_UnlockMutex(cli->lock);
+
+    if (active_tracks == 0 || total_ev == 0) {
+        SDL_LockMutex(cli->lock);
+        script_stop_demo(cli->script, cli->rack);
+        script_init(cli->script);
+        SDL_UnlockMutex(cli->lock);
+        snprintf(gui->status_msg, sizeof(gui->status_msg),
+                 used_tracks == 0 ? "All tracks deleted." : "All tracks muted.");
+        gui_apply_live_patch(gui, cli);
+        return;
+    }
+
+    typedef struct {
+        double  beat;
+        int     voice;
+        uint8_t midi_note;
+        bool    gate_on;
+        bool    is_drum;
+    } MergedEv;
+
+    MergedEv *merged = (MergedEv *)calloc((size_t)total_ev, sizeof(MergedEv));
+    if (!merged) return;
+
+    int tv = rack_total_voices(&snap);
+    int tv_mel = (tv > 1) ? (tv - 1) : tv;
+    if (tv_mel < 1) tv_mel = 1;
+    int slice = tv_mel / active_tracks;
+    if (slice < 1) slice = 1;
+
+    size_t cap = 8192 + (size_t)total_ev * 64;
+    char *buf = (char *)malloc(cap);
+    if (!buf) { free(merged); return; }
+    size_t len = 0;
+
+    int bpm = gui->seq_bpm > 20 ? gui->seq_bpm : 120;
+    int loop_beats = ((int)(max_beat / 4.0) + 1) * 4;
+    if (loop_beats < 4) loop_beats = 4;
+
+    len += (size_t)snprintf(buf + len, cap - len,
+        "// Recorded Multi-Track MIDI Jam (%s)\n",
+        gui->midi.connected ? gui->midi.device_name : "MIDI Controller");
+    for (int c = 0; c < snap.num_chips && len + 64 < cap; c++) {
+        len += (size_t)snprintf(buf + len, cap - len, "chip[%d] = %s, %s;\n",
+                                c, chip_type_name(snap.chips[c].type), chip_route_name(snap.chips[c].route));
+    }
+    len += (size_t)snprintf(buf + len, cap - len,
+        "bpm = %d;\nloop_beats = %d;\nvol = %u;\nstereo = %s;\n\n",
+        bpm, loop_beats, snap.master_vol, snap.stereo ? "STEREO_ON" : "MONO");
+
+    int mcount = 0;
+    int t_idx = 0;
+    for (int t = 0; t < GUI_MAX_JAM_TRACKS; t++) {
+        const JamTrack *tr = &gui->jam_tracks[t];
+        if (!tr->used || tr->muted) continue;
+        int base_v = (t_idx * slice) % tv_mel;
+        int span = (t_idx == active_tracks - 1) ? (tv_mel - base_v) : slice;
+        if (span < 1) span = 1;
+        for (int sv = 0; sv < span && len + 64 < cap; sv++) {
+            len += (size_t)snprintf(buf + len, cap - len, "v%d.patch = %s;\n",
+                                    base_v + sv + 1, JAM_PATCH_SYMS[tr->instr & 3]);
+        }
+        for (int e = 0; e < tr->event_count; e++) {
+            const JamEvent *je = &tr->events[e];
+            int mapped_v = je->is_drum ? (tv - 1) : (base_v + (je->voice % span));
+            merged[mcount++] = (MergedEv){ je->beat, mapped_v, je->midi_note, je->gate_on, je->is_drum };
+        }
+        t_idx++;
+    }
+    len += (size_t)snprintf(buf + len, cap - len, "\n");
+
+    for (int i = 1; i < mcount; i++) {
+        MergedEv key = merged[i];
+        int j = i - 1;
+        while (j >= 0 && merged[j].beat > key.beat) {
+            merged[j + 1] = merged[j];
+            j--;
+        }
+        merged[j + 1] = key;
+    }
+
+    int i = 0;
+    while (i < mcount && len + 128 < cap) {
+        double bt = merged[i].beat;
+        len += (size_t)snprintf(buf + len, cap - len, "beat(%.3f) {", bt);
+        while (i < mcount && fabs(merged[i].beat - bt) < 0.002 && len + 96 < cap) {
+            const MergedEv *me = &merged[i];
+            if (me->gate_on) {
+                if (me->is_drum) {
+                    len += (size_t)snprintf(buf + len, cap - len, " v%d.wave = %s; v%d.freq = %s; v%d.gate = ON;",
+                                            me->voice + 1, me->midi_note >= 38 ? "NOISE" : "TRI",
+                                            me->voice + 1, me->midi_note >= 38 ? "C5" : "G1", me->voice + 1);
+                } else {
+                    double hz = 440.0 * pow(2.0, ((double)me->midi_note - 69.0) / 12.0);
+                    char nbuf[16];
+                    sid_hz_to_note_name(hz, nbuf, sizeof(nbuf));
+                    len += (size_t)snprintf(buf + len, cap - len, " v%d.freq = %s; v%d.gate = ON;",
+                                            me->voice + 1, nbuf, me->voice + 1);
+                }
+            } else {
+                len += (size_t)snprintf(buf + len, cap - len, " v%d.gate = OFF;", me->voice + 1);
+            }
+            i++;
+        }
+        len += (size_t)snprintf(buf + len, cap - len, " }\n");
+    }
+    free(merged);
+
+    char err[160] = {0};
+    SDL_LockMutex(cli->lock);
+    script_stop_demo(cli->script, cli->rack);
+    script_init(cli->script);
+    snprintf(cli->script->title, sizeof(cli->script->title), "Multi-Track MIDI Jam (%d tracks)", active_tracks);
+    bool ok = script_parse_text(cli->script, cli->rack, buf, err, sizeof(err));
+    if (ok) {
+        cli->script->script_text = buf;
+        cli->script->doc_gen++;
+        cli->script->loaded = true;
+        cli->script->running = false;
+        script_reset_playback(cli->script);
+    } else {
+        free(buf);
+    }
+    SDL_UnlockMutex(cli->lock);
+
+    gui_apply_live_patch(gui, cli);
+    if (ok) {
+        snprintf(gui->status_msg, sizeof(gui->status_msg),
+                 "Baked %d track%s (%d events, %d beats) to RSLAB Script!",
+                 active_tracks, active_tracks == 1 ? "" : "s", mcount, loop_beats);
+    } else {
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "Jam parse error: %s", err);
+    }
+}
+
 static void gui_start_jam_record(GuiState *gui, CliContext *cli) {
     SDL_LockMutex(cli->lock);
     cli->script->running = false;
     rack_silence_all(cli->rack);
     SDL_UnlockMutex(cli->lock);
+    gui_apply_live_patch(gui, cli);
 
     gui->seq_playing = false;
     gui->jam_event_count = 0;
@@ -1032,13 +1217,18 @@ static void gui_start_jam_record(GuiState *gui, CliContext *cli) {
         snprintf(gui->status_msg, sizeof(gui->status_msg), "Lead-in: 2 half notes, then 4 quarter notes...");
     } else {
         gui->jam_state = JAM_RECORDING;
+        SDL_LockMutex(cli->lock);
+        if (cli->script->loaded && cli->script->num_blocks > 0) {
+            script_seek(cli->script, cli->rack, 0.0);
+            cli->script->running = true;
+        }
         if (gui->jam_metronome) {
-            SDL_LockMutex(cli->lock);
             rack_trigger_metronome(cli->rack, true);
-            SDL_UnlockMutex(cli->lock);
             gui->jam_metro_beat = 1;
         }
-        snprintf(gui->status_msg, sizeof(gui->status_msg), "Recording MIDI jam! Play notes or pads...");
+        SDL_UnlockMutex(cli->lock);
+        snprintf(gui->status_msg, sizeof(gui->status_msg), "Recording %s track! Play notes or pads...",
+                 JAM_INSTR_NAMES[gui->jam_cur_instr & 3]);
     }
 }
 
@@ -1047,9 +1237,9 @@ static void gui_stop_jam_record(GuiState *gui, CliContext *cli) {
     gui->jam_state = JAM_IDLE;
 
     SDL_LockMutex(cli->lock);
+    cli->script->running = false;
     for (int i = 0; i < 24; i++) gui->midi_voice_note[i] = -1;
     rack_silence_all(cli->rack);
-    SoundRack snap = *cli->rack;
     SDL_UnlockMutex(cli->lock);
 
     if (prev != JAM_RECORDING || gui->jam_event_count == 0) {
@@ -1057,95 +1247,22 @@ static void gui_stop_jam_record(GuiState *gui, CliContext *cli) {
         return;
     }
 
-    size_t cap = 8192 + (size_t)gui->jam_event_count * 64;
-    char *buf = (char *)malloc(cap);
-    if (!buf) return;
-    size_t len = 0;
-
-    int bpm = gui->seq_bpm > 20 ? gui->seq_bpm : 120;
-    double last_beat = gui->jam_events[gui->jam_event_count - 1].beat;
-    int loop_beats = ((int)(last_beat / 4.0) + 1) * 4;
-    if (loop_beats < 4) loop_beats = 4;
-
-    len += (size_t)snprintf(buf + len, cap - len,
-        "// Recorded from MIDI Jam (%s)\n",
-        gui->midi.connected ? gui->midi.device_name : "MIDI Controller");
-    for (int c = 0; c < snap.num_chips && len + 64 < cap; c++) {
-        len += (size_t)snprintf(buf + len, cap - len, "chip[%d] = %s, %s;\n",
-                                c, chip_type_name(snap.chips[c].type), chip_route_name(snap.chips[c].route));
+    int slot = -1;
+    for (int t = 0; t < GUI_MAX_JAM_TRACKS; t++) {
+        if (!gui->jam_tracks[t].used) { slot = t; break; }
     }
-    len += (size_t)snprintf(buf + len, cap - len,
-        "bpm = %d;\nloop_beats = %d;\nvol = %u;\nstereo = %s;\n\n",
-        bpm, loop_beats, snap.master_vol, snap.stereo ? "STEREO_ON" : "MONO");
+    if (slot < 0) slot = GUI_MAX_JAM_TRACKS - 1;
 
-    int tv = rack_total_voices(&snap);
-    for (int v = 0; v < tv && len + 128 < cap; v++) {
-        int c_idx = 0, lv = 0;
-        if (rack_map_voice(&snap, v, &c_idx, &lv) && snap.chips[c_idx].type == CHIP_SID) {
-            const SidChip *sid = &snap.chips[c_idx].sid;
-            int b = lv * 7;
-            uint8_t ctrl = sid->regs[b + 4] & 0xF0;
-            uint16_t pw = (uint16_t)(sid->regs[b + 2] | ((sid->regs[b + 3] & 0x0F) << 8));
-            uint8_t ad = sid->regs[b + 5], sr = sid->regs[b + 6];
-            len += (size_t)snprintf(buf + len, cap - len,
-                "v%d.ctrl = $%02X; v%d.pw = $%03X; v%d.attack = %u; v%d.decay = %u; v%d.sustain = %u; v%d.release = %u; v%d.pan = %u;\n",
-                v + 1, ctrl ? ctrl : SID_CTRL_PULSE, v + 1, pw ? pw : 0x0800,
-                v + 1, (ad >> 4) & 0xF, v + 1, ad & 0xF, v + 1, (sr >> 4) & 0xF, v + 1, sr & 0xF,
-                v + 1, sid->regs[0x1D + lv]);
-        }
-    }
-    len += (size_t)snprintf(buf + len, cap - len, "\n");
+    JamTrack *tr = &gui->jam_tracks[slot];
+    tr->used = true;
+    tr->instr = gui->jam_cur_instr;
+    tr->muted = false;
+    int cnt = gui->jam_event_count;
+    if (cnt > GUI_MAX_TRACK_EVENTS) cnt = GUI_MAX_TRACK_EVENTS;
+    tr->event_count = cnt;
+    memcpy(tr->events, gui->jam_events, (size_t)cnt * sizeof(JamEvent));
 
-    int i = 0;
-    while (i < gui->jam_event_count && len + 128 < cap) {
-        double bt = gui->jam_events[i].beat;
-        len += (size_t)snprintf(buf + len, cap - len, "beat(%.3f) {", bt);
-        while (i < gui->jam_event_count && fabs(gui->jam_events[i].beat - bt) < 0.002 && len + 96 < cap) {
-            const JamEvent *je = &gui->jam_events[i];
-            if (je->gate_on) {
-                if (je->is_drum) {
-                    len += (size_t)snprintf(buf + len, cap - len, " v%d.wave = %s; v%d.freq = %s; v%d.gate = ON;",
-                                            je->voice + 1, je->midi_note >= 38 ? "NOISE" : "TRI",
-                                            je->voice + 1, je->midi_note >= 38 ? "C5" : "G1", je->voice + 1);
-                } else {
-                    double hz = 440.0 * pow(2.0, ((double)je->midi_note - 69.0) / 12.0);
-                    char nbuf[16];
-                    sid_hz_to_note_name(hz, nbuf, sizeof(nbuf));
-                    len += (size_t)snprintf(buf + len, cap - len, " v%d.freq = %s; v%d.gate = ON;",
-                                            je->voice + 1, nbuf, je->voice + 1);
-                }
-            } else {
-                len += (size_t)snprintf(buf + len, cap - len, " v%d.gate = OFF;", je->voice + 1);
-            }
-            i++;
-        }
-        len += (size_t)snprintf(buf + len, cap - len, " }\n");
-    }
-
-    char err[160] = {0};
-    SDL_LockMutex(cli->lock);
-    script_stop_demo(cli->script, cli->rack);
-    script_init(cli->script);
-    snprintf(cli->script->title, sizeof(cli->script->title), "MIDI Jam Recording");
-    bool ok = script_parse_text(cli->script, cli->rack, buf, err, sizeof(err));
-    if (ok) {
-        cli->script->script_text = buf;
-        cli->script->doc_gen++;
-        cli->script->loaded = true;
-        cli->script->running = false;
-        script_reset_playback(cli->script);
-    } else {
-        free(buf);
-    }
-    SDL_UnlockMutex(cli->lock);
-
-    if (ok) {
-        snprintf(gui->status_msg, sizeof(gui->status_msg),
-                 "Recorded %d MIDI events (%d beats) into RSLAB Script! Click PLAY to hear.",
-                 gui->jam_event_count, loop_beats);
-    } else {
-        snprintf(gui->status_msg, sizeof(gui->status_msg), "Jam parse error: %s", err);
-    }
+    gui_bake_jam_tracks(gui, cli);
 }
 
 static void gui_poll_midi_and_jam(GuiState *gui, CliContext *cli) {
@@ -1167,13 +1284,18 @@ static void gui_poll_midi_and_jam(GuiState *gui, CliContext *cli) {
             gui->jam_state = JAM_RECORDING;
             gui->jam_start_ms = now;
             gui->jam_metro_beat = 0;
+            SDL_LockMutex(cli->lock);
+            if (cli->script->loaded && cli->script->num_blocks > 0) {
+                script_seek(cli->script, cli->rack, 0.0);
+                cli->script->running = true;
+            }
             if (gui->jam_metronome) {
-                SDL_LockMutex(cli->lock);
                 rack_trigger_metronome(cli->rack, true);
-                SDL_UnlockMutex(cli->lock);
                 gui->jam_metro_beat = 1;
             }
-            snprintf(gui->status_msg, sizeof(gui->status_msg), "Recording MIDI jam! Play notes or pads...");
+            SDL_UnlockMutex(cli->lock);
+            snprintf(gui->status_msg, sizeof(gui->status_msg), "Recording %s track! Play notes or pads...",
+                     JAM_INSTR_NAMES[gui->jam_cur_instr & 3]);
         }
     } else if (gui->jam_state == JAM_RECORDING && gui->jam_metronome) {
         double el_beats = (double)(now - gui->jam_start_ms) / beat_ms;
@@ -2751,7 +2873,14 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 SDL_UnlockMutex(cli->lock);
                 return true;
             }
-            /* MIDI Jam Recorder controls (y=398..496) */
+            /* MIDI Jam Recorder controls (y=398..500) */
+            if (pt_in(mx, my, 520, 404, 240, 22)) {
+                gui->jam_cur_instr = (gui->jam_cur_instr + 1) % 4;
+                gui_apply_live_patch(gui, cli);
+                snprintf(gui->status_msg, sizeof(gui->status_msg),
+                         "Live instrument: %s", JAM_INSTR_NAMES[gui->jam_cur_instr]);
+                return true;
+            }
             if (pt_in(mx, my, 780, 404, 234, 22)) {
                 gui->jam_rec_pad_learn = !gui->jam_rec_pad_learn;
                 if (gui->jam_rec_pad_learn) {
@@ -2780,6 +2909,25 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             if (pt_in(mx, my, 478, 437, 22, 20)) {
                 if (gui->seq_bpm < 240) gui->seq_bpm += 5;
                 return true;
+            }
+            /* Track strip click: mute toggle or [X] delete */
+            {
+                int tx = 24;
+                for (int t = 0; t < GUI_MAX_JAM_TRACKS; t++) {
+                    if (!gui->jam_tracks[t].used) continue;
+                    if (pt_in(mx, my, tx, 468, 126, 22)) {
+                        gui->jam_tracks[t].muted = !gui->jam_tracks[t].muted;
+                        gui_bake_jam_tracks(gui, cli);
+                        return true;
+                    }
+                    if (pt_in(mx, my, tx + 128, 468, 22, 22)) {
+                        gui->jam_tracks[t].used = false;
+                        gui->jam_tracks[t].event_count = 0;
+                        gui_bake_jam_tracks(gui, cli);
+                        return true;
+                    }
+                    tx += 158;
+                }
             }
 
             /* Piano Roll zoom controls (y=506..756) */
@@ -4050,6 +4198,12 @@ void gui_render(GuiState *gui, CliContext *cli) {
         }
         draw_text(r, 200, 408, mid_lbl, gui->midi.connected ? C_CYAN : C_DIM, 1);
 
+        fill_rect(r, 520, 404, 240, 22, C_ACCENT);
+        draw_rect(r, 520, 404, 240, 22, C_GREEN);
+        char ilbl[40];
+        snprintf(ilbl, sizeof(ilbl), "INSTR: %s [NEXT]", JAM_INSTR_NAMES[gui->jam_cur_instr & 3]);
+        draw_text(r, 530, 411, ilbl, C_GREEN, 1);
+
         fill_rect(r, 780, 404, 234, 22, gui->jam_rec_pad_learn ? (Color){120, 75, 20, 255} : C_ACCENT);
         draw_rect(r, 780, 404, 234, 22, gui->jam_rec_pad_learn ? C_AMBER : C_CYAN);
         char pad_lbl[40];
@@ -4098,7 +4252,28 @@ void gui_render(GuiState *gui, CliContext *cli) {
                      gui->midi_last_note[0] ? gui->midi_last_note : "---", gui->jam_event_count);
             draw_text(r, 520, 443, jstat, C_TEXT, 1);
         }
-        draw_text(r, 24, 474, "Lead-in: 2 half notes then 4 quarter notes | Keys play polyphonically, Ch10 pads trigger drums, STOP REC saves to RSLAB Script.", C_DIM, 1);
+        {
+            int tx = 24, any_tr = 0;
+            for (int t = 0; t < GUI_MAX_JAM_TRACKS; t++) {
+                if (!gui->jam_tracks[t].used) continue;
+                any_tr = 1;
+                bool tm = gui->jam_tracks[t].muted;
+                fill_rect(r, tx, 468, 126, 22, tm ? C_BG : (Color){36, 62, 102, 255});
+                draw_rect(r, tx, 468, 126, 22, tm ? C_BORDER : C_CYAN);
+                char tlbl[24];
+                snprintf(tlbl, sizeof(tlbl), "T%d:%s%s", t + 1,
+                         JAM_INSTR_NAMES[gui->jam_tracks[t].instr & 3], tm ? " (M)" : "");
+                draw_text(r, tx + 6, 475, tlbl, tm ? C_DIM : C_TEXT, 1);
+
+                fill_rect(r, tx + 128, 468, 22, 22, (Color){115, 32, 42, 255});
+                draw_rect(r, tx + 128, 468, 22, 22, C_AMBER);
+                draw_text(r, tx + 135, 475, "X", C_TEXT, 1);
+                tx += 158;
+            }
+            if (!any_tr) {
+                draw_text(r, 24, 474, "No tracks recorded yet | Pick INSTR (e.g. HANDBELL), press REC to lay down Track 1, then overdub more tracks!", C_DIM, 1);
+            }
+        }
 
         /* 5b. Piano Roll Display (y=506..756) */
         gui_draw_score_view(r, gui, 16, 506, 1008, 250, doc_elapsed, doc_total);

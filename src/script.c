@@ -140,6 +140,13 @@ static bool parse_atom_value(const char *s, BitfieldId field, uint32_t *out, dou
         }
     }
 
+    if (field == BF_PATCH) {
+        if (strcasecmp(s, "EPIANO") == 0 || strcasecmp(s, "E_PIANO") == 0) { *out = 0; return true; }
+        if (strcasecmp(s, "HANDBELL") == 0 || strcasecmp(s, "BELL") == 0 || strcasecmp(s, "BELLS") == 0) { *out = 1; return true; }
+        if (strcasecmp(s, "BASS") == 0 || strcasecmp(s, "FM_BASS") == 0) { *out = 2; return true; }
+        if (strcasecmp(s, "LEAD") == 0 || strcasecmp(s, "SYNTH_LEAD") == 0) { *out = 3; return true; }
+    }
+
     if (field == BF_FENV_TRIG) {
         if (strcasecmp(s, "ANY") == 0 || strcasecmp(s, "ALL") == 0 || strcasecmp(s, "AUTO") == 0) { *out = 0; return true; }
         if ((s[0] == 'v' || s[0] == 'V') && isdigit((unsigned char)s[1]) && s[2] == '\0') {
@@ -292,6 +299,7 @@ static bool lookup_bitfield(const char *name, BitfieldId *out_id, int *out_voice
             if (strcasecmp(sub, "virt_transient_ms") == 0) { *out_id = BF_TRANS_MS; return true; }
             if (strcasecmp(sub, "algo") == 0) { *out_id = BF_ALGO; return true; }
             if (strcasecmp(sub, "fb") == 0 || strcasecmp(sub, "feedback") == 0) { *out_id = BF_FEEDBACK; return true; }
+            if (strcasecmp(sub, "patch") == 0) { *out_id = BF_PATCH; return true; }
             return false;
         }
     }
@@ -381,6 +389,29 @@ void script_apply_assign(SoundRack *rack, const ScriptAssign *a) {
         case BF_GATE:
             rack_set_voice_gate(rack, a->voice, v != 0);
             return;
+        case BF_PATCH: {
+            int c, lv;
+            if (rack_map_voice(rack, a->voice, &c, &lv)) {
+                if (rack->chips[c].type == CHIP_SID) {
+                    if (v == 1) {
+                        rack_set_voice_wave(rack, a->voice, SID_CTRL_TRI);
+                        rack_set_voice_adsr(rack, a->voice, 0, 7, 0, 7);
+                    } else if (v == 2) {
+                        rack_set_voice_wave(rack, a->voice, SID_CTRL_SAW);
+                        rack_set_voice_adsr(rack, a->voice, 0, 4, 9, 4);
+                    } else if (v == 3) {
+                        rack_set_voice_wave(rack, a->voice, SID_CTRL_PULSE);
+                        rack_set_voice_adsr(rack, a->voice, 0, 4, 12, 4);
+                    } else {
+                        rack_set_voice_wave(rack, a->voice, SID_CTRL_PULSE);
+                        rack_set_voice_adsr(rack, a->voice, 0, 5, 10, 5);
+                    }
+                } else {
+                    ym_apply_patch(&rack->chips[c].ym, lv, (int)v);
+                }
+            }
+            return;
+        }
         case BF_WAVE:
             rack_set_voice_wave(rack, a->voice, (uint8_t)((v & 0x0F) << 4));
             return;
@@ -1432,6 +1463,8 @@ static void write_assign_rslab(FILE *f, const ScriptAssign *a) {
         case BF_GLOBAL_LFO_DEPTH:  fprintf(f, "virt_lfo_depth = %.2f;", a->fvalue); break;
         case BF_ALGO:          fprintf(f, "v%d.algo = %u;", vn, v); break;
         case BF_FEEDBACK:      fprintf(f, "v%d.fb = %u;", vn, v); break;
+        case BF_PATCH:         fprintf(f, "v%d.patch = %s;", vn,
+                                       v == 1 ? "HANDBELL" : (v == 2 ? "BASS" : (v == 3 ? "LEAD" : "EPIANO"))); break;
         default: break;
     }
 }

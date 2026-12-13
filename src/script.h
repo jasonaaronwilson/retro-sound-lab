@@ -75,6 +75,7 @@ typedef enum {
     /* YM2612 / YM2608 FM extras */
     BF_ALGO,
     BF_FEEDBACK,
+    BF_PATCH,
     /* Script meta */
     BF_BPM,
     BF_CLOCK_HZ,

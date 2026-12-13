@@ -30,6 +30,17 @@ typedef struct {
     bool    is_drum;
 } JamEvent;
 
+#define GUI_MAX_JAM_TRACKS 6
+#define GUI_MAX_TRACK_EVENTS 512
+
+typedef struct {
+    bool     used;
+    int      instr;      /* 0=E-PIANO, 1=HANDBELL, 2=BASS, 3=LEAD */
+    bool     muted;
+    int      event_count;
+    JamEvent events[GUI_MAX_TRACK_EVENTS];
+} JamTrack;
+
 typedef struct {
     SDL_Window   *window;
     SDL_Renderer *renderer;
@@ -169,6 +180,8 @@ typedef struct {
     uint8_t       jam_rec_pad_ch;
     uint8_t       jam_rec_pad_note;
     bool          jam_rec_pad_learn;
+    int           jam_cur_instr;
+    JamTrack      jam_tracks[GUI_MAX_JAM_TRACKS];
 } GuiState;
 
 bool gui_init(GuiState *gui);
