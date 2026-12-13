@@ -1244,17 +1244,17 @@ static void gui_poll_midi_and_jam(GuiState *gui, CliContext *cli) {
                     if (ev->note < 38) {
                         ym_set_algo(&cli->rack->chips[c_idx].ym, lv, 4);
                         ym_set_feedback(&cli->rack->chips[c_idx].ym, lv, 6);
-                        rack_set_voice_adsr(cli->rack, target_v, 15, 2, 0, 2);
+                        rack_set_voice_adsr(cli->rack, target_v, 0, 2, 0, 2);
                         rack_set_voice_freq_hz(cli->rack, target_v, 55.0);
                     } else if (ev->note <= 40) {
                         ym_set_algo(&cli->rack->chips[c_idx].ym, lv, 0);
                         ym_set_feedback(&cli->rack->chips[c_idx].ym, lv, 7);
-                        rack_set_voice_adsr(cli->rack, target_v, 15, 3, 0, 2);
+                        rack_set_voice_adsr(cli->rack, target_v, 0, 3, 0, 2);
                         rack_set_voice_freq_hz(cli->rack, target_v, 220.0);
                     } else {
                         ym_set_algo(&cli->rack->chips[c_idx].ym, lv, 7);
                         ym_set_feedback(&cli->rack->chips[c_idx].ym, lv, 7);
-                        rack_set_voice_adsr(cli->rack, target_v, 15, 1, 0, 1);
+                        rack_set_voice_adsr(cli->rack, target_v, 0, 1, 0, 1);
                         rack_set_voice_freq_hz(cli->rack, target_v, 880.0);
                     }
                 } else {

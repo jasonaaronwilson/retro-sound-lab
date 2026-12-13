@@ -39,7 +39,7 @@ void ym_reset(YmChip *ym) {
         for (int op = 0; op < 4; op++) {
             ym->fm[ch].ops[op].env_state = 3; /* REL */
             ym->fm[ch].ops[op].mul = (op == 0 || op == 2) ? 2 : 1;
-            ym->fm[ch].ops[op].tl = (op == 1 || op == 3) ? 10 : 28;
+            ym->fm[ch].ops[op].tl = (op == 1 || op == 3) ? 2 : 24;
             ym->fm[ch].ops[op].ar = 31;
             ym->fm[ch].ops[op].dr = 10;
             ym->fm[ch].ops[op].sl = 4;
@@ -406,8 +406,8 @@ void ym_render_stereo(YmChip *ym, float *out_lr, int num_frames) {
                 float gl = (ym->fm[ch].pan_lr & 0x80) ? 1.0f : 0.0f;
                 float gr = (ym->fm[ch].pan_lr & 0x40) ? 1.0f : 0.0f;
                 if (!ym->stereo) { gl = 0.7071f; gr = 0.7071f; }
-                l += ch_out * 0.22f * gl;
-                r += ch_out * 0.22f * gr;
+                l += ch_out * 0.38f * gl;
+                r += ch_out * 0.38f * gr;
             }
         }
 
