@@ -39,6 +39,11 @@ typedef struct {
     float     scope_l[RACK_SCOPE_LEN];
     float     scope_r[RACK_SCOPE_LEN];
     int       scope_pos;
+
+    /* Simulated metronome click generator */
+    float     metro_env;
+    double    metro_phase;
+    double    metro_freq;
 } SoundRack;
 
 void rack_init(SoundRack *rack, double sample_rate);
@@ -70,6 +75,7 @@ void   rack_set_voice_pan(SoundRack *rack, int global_v, uint8_t pan);
 void   rack_set_voice_muted(SoundRack *rack, int global_v, bool muted);
 bool   rack_is_voice_muted(const SoundRack *rack, int global_v);
 void   rack_silence_all(SoundRack *rack);
+void   rack_trigger_metronome(SoundRack *rack, bool accent);
 
 /* Render mixed stereo output for all chips in the rack */
 void rack_render_stereo(SoundRack *rack, float *out_lr, int num_frames);

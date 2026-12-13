@@ -4,6 +4,7 @@
 #include "rack.h"
 #include "cli.h"
 #include "cpu6502.h"
+#include "midi.h"
 #include <SDL2/SDL.h>
 #include <stdbool.h>
 
@@ -14,6 +15,20 @@ typedef enum {
     GUI_MODE_CREATE,
     GUI_MODE_CONSOLE
 } GuiMode;
+
+typedef enum {
+    JAM_IDLE = 0,
+    JAM_LEADIN,
+    JAM_RECORDING
+} JamState;
+
+typedef struct {
+    double  beat;
+    int     voice;
+    uint8_t midi_note;
+    bool    gate_on;
+    bool    is_drum;
+} JamEvent;
 
 typedef struct {
     SDL_Window   *window;
@@ -127,7 +142,7 @@ typedef struct {
     int           quick_scroll;
     int           live_chip;
 
-    /* Create mode: interactive filter drag + 16-step sequencer */
+    /* Create mode: interactive filter drag + 16-step sequencer + MIDI Jam */
     bool          filter_drag_fc;
     bool          filter_drag_res;
     bool          seq_playing;
@@ -136,6 +151,21 @@ typedef struct {
     uint32_t      seq_last_tick_ms;
     uint8_t       seq_gate[3][16];
     uint8_t       seq_note[3][16];
+
+    MidiState     midi;
+    int           midi_voice_note[24];
+    uint32_t      midi_voice_age[24];
+    uint32_t      midi_note_seq;
+    char          midi_last_note[24];
+    JamState      jam_state;
+    bool          jam_metronome;
+    bool          jam_leadin;
+    uint32_t      jam_start_ms;
+    int           jam_leadin_step;
+    int           jam_metro_beat;
+    #define GUI_MAX_JAM_EVENTS 1024
+    JamEvent      jam_events[GUI_MAX_JAM_EVENTS];
+    int           jam_event_count;
 } GuiState;
 
 bool gui_init(GuiState *gui);

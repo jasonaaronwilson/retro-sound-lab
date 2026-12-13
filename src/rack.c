@@ -264,6 +264,12 @@ void rack_silence_all(SoundRack *rack) {
     }
 }
 
+void rack_trigger_metronome(SoundRack *rack, bool accent) {
+    rack->metro_freq = accent ? 1320.0 : 880.0;
+    rack->metro_phase = 0.0;
+    rack->metro_env = accent ? 0.35f : 0.24f;
+}
+
 void rack_render_stereo(SoundRack *rack, float *out_lr, int num_frames) {
     float tmp[2048];
     int chunk = num_frames;
@@ -306,9 +312,18 @@ void rack_render_stereo(SoundRack *rack, float *out_lr, int num_frames) {
         }
     }
 
+    double sr = rack->sample_rate > 0.0 ? rack->sample_rate : 44100.0;
+    double metro_decay = exp(-1.0 / (0.014 * sr));
     for (int i = 0; i < num_frames; i++) {
-        float l = out_lr[i * 2 + 0];
-        float r = out_lr[i * 2 + 1];
+        float mclick = 0.0f;
+        if (rack->metro_env > 0.0005f) {
+            mclick = sinf((float)(6.28318530717958647692 * rack->metro_phase)) * rack->metro_env;
+            rack->metro_phase += rack->metro_freq / sr;
+            if (rack->metro_phase >= 1.0) rack->metro_phase -= 1.0;
+            rack->metro_env *= (float)metro_decay;
+        }
+        float l = out_lr[i * 2 + 0] + mclick;
+        float r = out_lr[i * 2 + 1] + mclick;
         if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
         if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
         out_lr[i * 2 + 0] = l;
