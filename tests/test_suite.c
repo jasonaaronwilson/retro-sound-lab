@@ -9,6 +9,7 @@
 #include "script.h"
 #include "cpu6502.h"
 #include "fileio.h"
+#include "instrument.h"
 
 static int tests_run = 0;
 #define RUN_TEST(fn) do { printf("  %-42s", #fn); fn(); printf("PASS\n"); tests_run++; } while (0)
@@ -320,6 +321,50 @@ static void test_sid_header_inspector(void) {
     free(rep);
 }
 
+static void test_instrument_bank_and_audition(void) {
+    InstrumentBank bank;
+    instr_bank_init(&bank);
+    assert(bank.count >= 6);
+    assert(strcmp(bank.items[0].id, "twin_violins") == 0);
+    assert(bank.items[0].unit_count == 2);
+    assert(strcmp(bank.items[1].id, "hybrid_bell_pad") == 0);
+    assert(bank.items[1].units[0].kind == INSTR_UNIT_FM);
+    assert(bank.items[1].units[1].kind == INSTR_UNIT_SUBTRACTIVE);
+    assert(bank.items[1].units[1].delay_ms > 0);
+
+    char rslab[2048];
+    int len = instr_format_rslab(&bank.items[1], rslab, sizeof(rslab));
+    assert(len > 50);
+    assert(strstr(rslab, "instrument \"hybrid_bell_pad\"") != NULL);
+    assert(strstr(rslab, "kind   = FM;") != NULL);
+    assert(strstr(rslab, "kind   = SUBTRACTIVE;") != NULL);
+    assert(strstr(rslab, "delay  = 24ms;") != NULL);
+
+    assert(instr_fm_op_is_carrier(4, 1) && instr_fm_op_is_carrier(4, 3));
+    assert(!instr_fm_op_is_carrier(4, 0) && !instr_fm_op_is_carrier(4, 2));
+
+    SoundRack *rack = calloc(1, sizeof(SoundRack));
+    assert(rack != NULL);
+    rack_init(rack, 44100.0);
+    InstrAuditionState aud;
+    memset(&aud, 0, sizeof(aud));
+    instr_audition_note_on(&aud, rack, &bank.items[1], 60, 110, 1000, 500);
+    assert(rack->num_chips == 2); /* Auto-configured hybrid SID + YM2612 */
+    instr_audition_tick(&aud, rack, 1030); /* Triggers delayed unit 2 */
+
+    float buf[512 * 2];
+    rack_render_stereo(rack, buf, 512);
+    float peak = 0.0f;
+    for (int i = 0; i < 1024; i++) {
+        float a = fabsf(buf[i]);
+        if (a > peak) peak = a;
+    }
+    assert(peak > 0.01f);
+
+    instr_audition_stop_all(&aud, rack);
+    free(rack);
+}
+
 int main(void) {
     printf("Running retro-sound-lab test suite...\n");
     RUN_TEST(test_sid_synth_and_silence);
@@ -328,6 +373,7 @@ int main(void) {
     RUN_TEST(test_examples_and_cycle_script);
     RUN_TEST(test_sid_roundtrip_and_disasm);
     RUN_TEST(test_sid_header_inspector);
+    RUN_TEST(test_instrument_bank_and_audition);
     printf("All %d tests passed.\n", tests_run);
     return 0;
 }

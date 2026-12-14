@@ -5,6 +5,7 @@
 #include "cli.h"
 #include "cpu6502.h"
 #include "midi.h"
+#include "instrument.h"
 #include <SDL2/SDL.h>
 #include <stdbool.h>
 
@@ -13,7 +14,8 @@ typedef enum {
     GUI_MODE_RACK,
     GUI_MODE_ANALYSIS,
     GUI_MODE_CREATE,
-    GUI_MODE_CONSOLE
+    GUI_MODE_CONSOLE,
+    GUI_MODE_INSTR
 } GuiMode;
 
 typedef enum {
@@ -184,6 +186,16 @@ typedef struct {
     bool          jam_rec_pad_learn;
     int           jam_cur_instr;
     JamTrack      jam_tracks[GUI_MAX_JAM_TRACKS];
+
+    /* Instrument Design Tab state */
+    InstrumentBank     instr_bank;
+    InstrAuditionState instr_audition;
+    int                instr_sel;
+    int                instr_unit_sel;
+    int                instr_oct;
+    int                instr_held_note;
+    bool               instr_id_focused;
+    int                instr_code_scroll;
 } GuiState;
 
 bool gui_init(GuiState *gui);

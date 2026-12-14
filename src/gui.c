@@ -35,7 +35,7 @@ typedef struct {
     int    status_y;
     UiRect top_bar;
     UiRect btn_load, btn_save, btn_play;
-    UiRect mode_btns[5];
+    UiRect mode_btns[6];
     UiRect vol_lbl, btn_vol_minus, btn_vol_plus;
     UiRect scrub_bar, scrub_track, time_lbl;
     UiRect workspace;
@@ -50,6 +50,8 @@ typedef struct {
     UiRect ana_body, ana_edit;
     /* Create */
     UiRect create_jam, create_roll;
+    /* Instrument Design */
+    UiRect instr_list, instr_units, instr_editor, instr_code, instr_kbd;
 } GuiLayout;
 
 static GuiLayout gui_compute_layout(int W, int H) {
@@ -67,9 +69,9 @@ static GuiLayout gui_compute_layout(int W, int H) {
     L.btn_save      = ui_rect(238, 8, 76, 24);
     L.btn_play      = ui_rect(320, 8, 76, 24);
 
-    const int mx_pos[5] = {412, 494, 572, 664, 754};
-    const int mw_val[5] = {76, 72, 86, 82, 74};
-    for (int m = 0; m < 5; m++) {
+    const int mx_pos[6] = {404, 478, 540, 626, 706, 778};
+    const int mw_val[6] = {68, 56, 80, 74, 66, 62};
+    for (int m = 0; m < 6; m++) {
         L.mode_btns[m] = ui_rect(mx_pos[m], 8, mw_val[m], 24);
     }
 
@@ -101,6 +103,17 @@ static GuiLayout gui_compute_layout(int W, int H) {
 
     L.create_jam    = ui_rect(16, 398, L.workspace.w, 102);
     L.create_roll   = ui_rect(16, 508, L.workspace.w, H - 538);
+
+    int ilist_w     = 216;
+    int icode_w     = (L.workspace.w >= 1240) ? 340 : 270;
+    int imid_w      = L.workspace.w - ilist_w - icode_w - 24;
+    int ikbd_h      = 96;
+    int itop_h      = L.workspace.h - ikbd_h - 10;
+    L.instr_list    = ui_rect(L.workspace.x, L.workspace.y, ilist_w, itop_h);
+    L.instr_units   = ui_rect(L.workspace.x + ilist_w + 12, L.workspace.y, imid_w, 84);
+    L.instr_editor  = ui_rect(L.workspace.x + ilist_w + 12, L.workspace.y + 92, imid_w, itop_h - 92);
+    L.instr_code    = ui_rect(L.workspace.x + ilist_w + 12 + imid_w + 12, L.workspace.y, icode_w, itop_h);
+    L.instr_kbd     = ui_rect(L.workspace.x, L.workspace.y + itop_h + 10, L.workspace.w, ikbd_h);
     return L;
 }
 
@@ -613,6 +626,11 @@ bool gui_init(GuiState *gui) {
     gui->jam_leadin = true;
     gui->jam_rec_pad_ch = 9;    /* MIDI Ch 10 (drum pads) */
     gui->jam_rec_pad_note = 43; /* Pad 8 (Bank A top-right) */
+    instr_bank_init(&gui->instr_bank);
+    gui->instr_sel = 0;
+    gui->instr_unit_sel = 0;
+    gui->instr_oct = 3;
+    gui->instr_held_note = -1;
     for (int s = 0; s < 16; s++) {
         gui->seq_note[0][s] = 0; /* C3 */
         gui->seq_note[1][s] = 5; /* C4 */
@@ -1432,6 +1450,13 @@ static void gui_poll_midi_and_jam(GuiState *gui, CliContext *cli) {
             continue;
         }
         if (ev->type == MIDI_EV_NOTE_ON) {
+            if (gui->mode == GUI_MODE_INSTR && gui->instr_sel >= 0 && gui->instr_sel < gui->instr_bank.count) {
+                const InstrumentDef *def = &gui->instr_bank.items[gui->instr_sel];
+                instr_audition_note_on(&gui->instr_audition, cli->rack, def, ev->note, ev->velocity, now, 0);
+                double hz = 440.0 * pow(2.0, ((double)ev->note - 69.0) / 12.0);
+                sid_hz_to_note_name(hz, gui->midi_last_note, sizeof(gui->midi_last_note));
+                continue;
+            }
             if (gui->jam_rec_pad_learn) {
                 gui->jam_rec_pad_ch = ev->channel;
                 gui->jam_rec_pad_note = ev->note;
@@ -1507,6 +1532,10 @@ static void gui_poll_midi_and_jam(GuiState *gui, CliContext *cli) {
                 gui->jam_events[gui->jam_event_count++] = (JamEvent){ bt, target_v, ev->note, true, is_drum };
             }
         } else if (ev->type == MIDI_EV_NOTE_OFF) {
+            if (gui->mode == GUI_MODE_INSTR) {
+                instr_audition_note_off(&gui->instr_audition, cli->rack, ev->note);
+                continue;
+            }
             if (ev->channel == gui->jam_rec_pad_ch && ev->note == gui->jam_rec_pad_note) {
                 continue;
             }
@@ -1913,6 +1942,799 @@ static void gui_draw_code_line(SDL_Renderer *r, int x, int y, const char *ln, bo
         else if (strstr(ln, "JSR") || strstr(ln, "JMP") || strstr(ln, "RTS")) tc = C_CYAN;
     }
     draw_text(r, x, y, ln, tc, 1);
+}
+
+/* ===== Instrument Design Tab (GUI_MODE_INSTR) Helpers ===== */
+
+static void instr_stepper_rects(int x, int y, int w, UiRect *btn_m, UiRect *btn_p) {
+    *btn_m = ui_rect(x, y, 20, 20);
+    *btn_p = ui_rect(x + w - 20, y, 20, 20);
+}
+
+static void instr_draw_stepper(SDL_Renderer *r, int x, int y, int w, const char *val, Color col) {
+    UiRect bm, bp;
+    instr_stepper_rects(x, y, w, &bm, &bp);
+    fill_rect(r, bm.x, bm.y, bm.w, bm.h, C_ACCENT);
+    draw_rect(r, bm.x, bm.y, bm.w, bm.h, C_BORDER);
+    draw_text(r, bm.x + 6, bm.y + 6, "-", C_TEXT, 1);
+
+    fill_rect(r, bm.x + bm.w + 2, y, w - 44, 20, C_BG);
+    draw_rect(r, bm.x + bm.w + 2, y, w - 44, 20, C_BORDER);
+    int tx = x + (w - (int)strlen(val) * 8) / 2;
+    draw_text(r, tx, y + 6, val, col, 1);
+
+    fill_rect(r, bp.x, bp.y, bp.w, bp.h, C_ACCENT);
+    draw_rect(r, bp.x, bp.y, bp.w, bp.h, C_BORDER);
+    draw_text(r, bp.x + 6, bp.y + 6, "+", C_TEXT, 1);
+}
+
+static int instr_kbd_white_semis[7] = {0, 2, 4, 5, 7, 9, 11};
+static int instr_kbd_black_after[7] = {1, 3, -1, 6, 8, 10, -1};
+
+static UiRect instr_kbd_area(UiRect kbd_panel) {
+    return ui_rect(kbd_panel.x + 224, kbd_panel.y + 8, kbd_panel.w - 232, kbd_panel.h - 16);
+}
+
+static int gui_instr_kbd_hit(UiRect kbd_panel, int base_oct, int mx, int my) {
+    UiRect ka = instr_kbd_area(kbd_panel);
+    if (!ui_in(mx, my, ka)) return -1;
+    const int nwhite = 14;
+    double kw = (double)ka.w / (double)nwhite;
+    int bh = (ka.h * 58) / 100;
+    int bw = (int)(kw * 0.62);
+    if (bw < 10) bw = 10;
+
+    /* Check black keys first (they sit on top of white keys) */
+    if (my < ka.y + bh) {
+        for (int i = 0; i < nwhite; i++) {
+            int semi = instr_kbd_black_after[i % 7];
+            if (semi < 0) continue;
+            int bx = ka.x + (int)((i + 1) * kw) - bw / 2;
+            if (mx >= bx && mx < bx + bw) {
+                int oct = base_oct + (i / 7);
+                return (oct + 1) * 12 + semi;
+            }
+        }
+    }
+    int wi = (int)((mx - ka.x) / kw);
+    if (wi < 0) wi = 0;
+    if (wi >= nwhite) wi = nwhite - 1;
+    int oct = base_oct + (wi / 7);
+    return (oct + 1) * 12 + instr_kbd_white_semis[wi % 7];
+}
+
+static void gui_instr_draw_adsr(SDL_Renderer *r, UiRect box, uint8_t a, uint8_t d, uint8_t s, uint8_t rel) {
+    fill_rect(r, box.x, box.y, box.w, box.h, C_BG);
+    draw_rect(r, box.x, box.y, box.w, box.h, C_BORDER);
+    draw_text(r, box.x + 6, box.y + 4, "ADSR SHAPE", C_DIM, 1);
+
+    int gx = box.x + 8, gy = box.y + 18, gw = box.w - 16, gh = box.h - 26;
+    if (gw < 24 || gh < 16) return;
+
+    float af = 0.05f + 0.25f * ((float)(a & 15) / 15.0f);
+    float df = 0.06f + 0.24f * ((float)(d & 15) / 15.0f);
+    float sf = (float)(s & 15) / 15.0f;
+    float rf = 0.06f + 0.24f * ((float)(rel & 15) / 15.0f);
+
+    int x0 = gx;
+    int y0 = gy + gh;
+    int x1 = gx + (int)(af * gw);
+    int y1 = gy;
+    int x2 = x1 + (int)(df * gw);
+    int y2 = gy + (int)((1.0f - sf) * gh);
+    int x3 = gx + gw - (int)(rf * gw);
+    if (x3 < x2 + 8) x3 = x2 + 8;
+    if (x3 > gx + gw - 4) x3 = gx + gw - 4;
+    int x4 = gx + gw;
+
+    set_col(r, C_CYAN);
+    SDL_RenderDrawLine(r, x0, y0, x1, y1);
+    SDL_RenderDrawLine(r, x1, y1, x2, y2);
+    SDL_RenderDrawLine(r, x2, y2, x3, y2);
+    SDL_RenderDrawLine(r, x3, y2, x4, y0);
+    set_col(r, C_GREEN);
+    fill_rect(r, x1 - 2, y1 - 2, 4, 4, C_GREEN);
+    fill_rect(r, x2 - 2, y2 - 2, 4, 4, C_AMBER);
+    fill_rect(r, x3 - 2, y2 - 2, 4, 4, C_AMBER);
+}
+
+static void gui_instr_draw_fm_algo(SDL_Renderer *r, UiRect box, uint8_t algo, uint8_t fb) {
+    fill_rect(r, box.x, box.y, box.w, box.h, C_BG);
+    draw_rect(r, box.x, box.y, box.w, box.h, C_BORDER);
+    char hdr[40];
+    snprintf(hdr, sizeof(hdr), "ALGO %u ROUTING (FB:%u)", (unsigned)(algo & 7), (unsigned)(fb & 7));
+    draw_text(r, box.x + 6, box.y + 4, hdr, C_DIM, 1);
+
+    /* Relative node coords (0..100) for OP1..OP4 per YM2612 algorithm 0..7 */
+    static const int nx[8][4] = {
+        {14, 38, 62, 86}, /* 0: 1->2->3->4 */
+        {16, 16, 52, 84}, /* 1: (1+2)->3->4 */
+        {16, 34, 58, 84}, /* 2: (1+(2->3))->4 */
+        {16, 46, 46, 84}, /* 3: ((1->2)+3)->4 */
+        {24, 72, 24, 72}, /* 4: (1->2) + (3->4) */
+        {18, 74, 74, 74}, /* 5: 1->(2+3+4) */
+        {22, 74, 74, 74}, /* 6: (1->2) + 3 + 4 */
+        {16, 39, 62, 85}  /* 7: 1 + 2 + 3 + 4 */
+    };
+    static const int ny[8][4] = {
+        {55, 55, 55, 55},
+        {35, 75, 55, 55},
+        {32, 74, 74, 55},
+        {35, 35, 75, 55},
+        {35, 35, 75, 75},
+        {55, 28, 55, 82},
+        {32, 32, 58, 82},
+        {55, 55, 55, 55}
+    };
+    static const int edges[8][4][2] = {
+        {{0,1},{1,2},{2,3},{-1,-1}},
+        {{0,2},{1,2},{2,3},{-1,-1}},
+        {{0,3},{1,2},{2,3},{-1,-1}},
+        {{0,1},{1,3},{2,3},{-1,-1}},
+        {{0,1},{2,3},{-1,-1},{-1,-1}},
+        {{0,1},{0,2},{0,3},{-1,-1}},
+        {{0,1},{-1,-1},{-1,-1},{-1,-1}},
+        {{-1,-1},{-1,-1},{-1,-1},{-1,-1}}
+    };
+
+    int a = algo & 7;
+    int px[4], py[4];
+    int gx = box.x + 8, gy = box.y + 18, gw = box.w - 16, gh = box.h - 24;
+    for (int i = 0; i < 4; i++) {
+        px[i] = gx + (nx[a][i] * gw) / 100;
+        py[i] = gy + (ny[a][i] * gh) / 100;
+    }
+
+    set_col(r, C_DIM);
+    for (int e = 0; e < 4; e++) {
+        int u = edges[a][e][0], v = edges[a][e][1];
+        if (u < 0 || v < 0) break;
+        SDL_RenderDrawLine(r, px[u], py[u], px[v], py[v]);
+    }
+
+    for (int i = 0; i < 4; i++) {
+        bool car = instr_fm_op_is_carrier((uint8_t)a, i);
+        Color c = car ? C_CYAN : C_AMBER;
+        fill_rect(r, px[i] - 11, py[i] - 9, 22, 18, C_PANEL);
+        draw_rect(r, px[i] - 11, py[i] - 9, 22, 18, c);
+        char lbl[4];
+        snprintf(lbl, sizeof(lbl), "%d", i + 1);
+        draw_text(r, px[i] - 4, py[i] - 4, lbl, c, 1);
+    }
+}
+
+static bool gui_handle_instr_click(GuiState *gui, CliContext *cli, const GuiLayout *L, int mx, int my) {
+    if (gui->instr_sel < 0) gui->instr_sel = 0;
+    if (gui->instr_sel >= gui->instr_bank.count) gui->instr_sel = gui->instr_bank.count - 1;
+    InstrumentDef *def = &gui->instr_bank.items[gui->instr_sel];
+    if (gui->instr_unit_sel < 0) gui->instr_unit_sel = 0;
+    if (gui->instr_unit_sel >= def->unit_count) gui->instr_unit_sel = def->unit_count - 1;
+    InstrumentUnit *u = &def->units[gui->instr_unit_sel];
+
+    gui->instr_id_focused = false;
+
+    /* 1. Left Column: Instrument Bank */
+    if (ui_in(mx, my, L->instr_list)) {
+        int bx = L->instr_list.x + 8;
+        int bw = (L->instr_list.w - 24) / 3;
+        int by = L->instr_list.y + 24;
+        if (pt_in(mx, my, bx, by, bw, 22)) {
+            int ni = instr_bank_add_new(&gui->instr_bank, "custom");
+            if (ni >= 0) {
+                gui->instr_sel = ni;
+                gui->instr_unit_sel = 0;
+                snprintf(gui->status_msg, sizeof(gui->status_msg), "Created instrument \"%s\".", gui->instr_bank.items[ni].id);
+            }
+            return true;
+        }
+        if (pt_in(mx, my, bx + bw + 4, by, bw, 22)) {
+            int ni = instr_bank_duplicate(&gui->instr_bank, gui->instr_sel);
+            if (ni >= 0) {
+                gui->instr_sel = ni;
+                gui->instr_unit_sel = 0;
+                snprintf(gui->status_msg, sizeof(gui->status_msg), "Duplicated to \"%s\".", gui->instr_bank.items[ni].id);
+            }
+            return true;
+        }
+        if (pt_in(mx, my, bx + (bw + 4) * 2, by, bw, 22)) {
+            if (instr_bank_delete(&gui->instr_bank, gui->instr_sel)) {
+                if (gui->instr_sel >= gui->instr_bank.count) gui->instr_sel = gui->instr_bank.count - 1;
+                gui->instr_unit_sel = 0;
+                snprintf(gui->status_msg, sizeof(gui->status_msg), "Deleted instrument.");
+            }
+            return true;
+        }
+        /* ID edit box */
+        if (pt_in(mx, my, L->instr_list.x + 8, L->instr_list.y + 52, L->instr_list.w - 16, 24)) {
+            gui->instr_id_focused = true;
+            return true;
+        }
+        /* Bank items */
+        int list_y = L->instr_list.y + 84;
+        for (int i = 0; i < gui->instr_bank.count; i++) {
+            int iy = list_y + i * 26;
+            if (iy + 24 > L->instr_list.y + L->instr_list.h - 4) break;
+            if (pt_in(mx, my, L->instr_list.x + 8, iy, L->instr_list.w - 16, 24)) {
+                gui->instr_sel = i;
+                gui->instr_unit_sel = 0;
+                gui->instr_code_scroll = 0;
+                return true;
+            }
+        }
+        return true;
+    }
+
+    /* 2. Center Top: Multi-Unit Bar */
+    if (ui_in(mx, my, L->instr_units)) {
+        int ux = L->instr_units.x + 8;
+        int uy = L->instr_units.y + 8;
+        for (int i = 0; i < def->unit_count; i++) {
+            if (pt_in(mx, my, ux + i * 70, uy, 66, 24)) {
+                gui->instr_unit_sel = i;
+                return true;
+            }
+        }
+        int ax = ux + def->unit_count * 70 + 4;
+        if (def->unit_count < INSTR_MAX_UNITS && pt_in(mx, my, ax, uy, 56, 24)) {
+            instr_unit_init_subtractive(&def->units[def->unit_count]);
+            def->units[def->unit_count].delay_ms = 16;
+            gui->instr_unit_sel = def->unit_count;
+            def->unit_count++;
+            return true;
+        }
+        int dx = ax + (def->unit_count < INSTR_MAX_UNITS ? 60 : 0);
+        if (def->unit_count > 1 && pt_in(mx, my, dx, uy, 56, 24)) {
+            for (int i = gui->instr_unit_sel; i < def->unit_count - 1; i++) {
+                def->units[i] = def->units[i + 1];
+            }
+            def->unit_count--;
+            if (gui->instr_unit_sel >= def->unit_count) gui->instr_unit_sel = def->unit_count - 1;
+            return true;
+        }
+        if (pt_in(mx, my, L->instr_units.x + L->instr_units.w - 64, uy, 56, 24)) {
+            u->enabled = !u->enabled;
+            return true;
+        }
+
+        /* Row 2: KIND / DELAY / PAN / DETUNE */
+        int r2y = L->instr_units.y + 44;
+        if (pt_in(mx, my, ux, r2y, 112, 22)) {
+            u->kind = (u->kind == INSTR_UNIT_SUBTRACTIVE) ? INSTR_UNIT_FM : INSTR_UNIT_SUBTRACTIVE;
+            return true;
+        }
+        UiRect bm, bp;
+        int sx = ux + 122;
+        instr_stepper_rects(sx, r2y, 108, &bm, &bp);
+        if (ui_in(mx, my, bm)) { u->delay_ms = u->delay_ms >= 5 ? u->delay_ms - 5 : 0; return true; }
+        if (ui_in(mx, my, bp)) { u->delay_ms = u->delay_ms <= 495 ? u->delay_ms + 5 : 500; return true; }
+
+        sx += 116;
+        instr_stepper_rects(sx, r2y, 104, &bm, &bp);
+        if (ui_in(mx, my, bm)) { int p = (int)u->pan - 16; u->pan = (uint8_t)(p < 0 ? 0 : p); return true; }
+        if (ui_in(mx, my, bp)) { int p = (int)u->pan + 16; u->pan = (uint8_t)(p > 255 ? 255 : p); return true; }
+
+        sx += 112;
+        instr_stepper_rects(sx, r2y, 108, &bm, &bp);
+        if (ui_in(mx, my, bm)) { int d = (int)u->detune_cents - 2; u->detune_cents = (int8_t)(d < -50 ? -50 : d); return true; }
+        if (ui_in(mx, my, bp)) { int d = (int)u->detune_cents + 2; u->detune_cents = (int8_t)(d > 50 ? 50 : d); return true; }
+        return true;
+    }
+
+    /* 3. Center Main: Unit Parameter Editor */
+    if (ui_in(mx, my, L->instr_editor)) {
+        int ex = L->instr_editor.x + 10;
+        int ey = L->instr_editor.y;
+        UiRect bm, bp;
+
+        if (u->kind == INSTR_UNIT_SUBTRACTIVE) {
+            /* Oscillator waves */
+            static const uint8_t wbits[4] = {SID_CTRL_TRI, SID_CTRL_SAW, SID_CTRL_PULSE, SID_CTRL_NOISE};
+            for (int w = 0; w < 4; w++) {
+                if (pt_in(mx, my, ex + w * 68, ey + 26, 62, 22)) {
+                    u->wave = wbits[w];
+                    return true;
+                }
+            }
+            /* PW stepper */
+            instr_stepper_rects(ex + 286, ey + 26, 130, &bm, &bp);
+            if (ui_in(mx, my, bm)) { int v = (int)u->pw - 256; u->pw = (uint16_t)(v < 128 ? 128 : v); return true; }
+            if (ui_in(mx, my, bp)) { int v = (int)u->pw + 256; u->pw = (uint16_t)(v > 3968 ? 3968 : v); return true; }
+
+            /* ADSR steppers (4 rows) */
+            uint8_t *adsr_ptrs[4] = {&u->attack, &u->decay, &u->sustain, &u->release};
+            for (int k = 0; k < 4; k++) {
+                int ry = ey + 82 + k * 26;
+                instr_stepper_rects(ex + 76, ry, 140, &bm, &bp);
+                if (ui_in(mx, my, bm)) { if (*adsr_ptrs[k] > 0) (*adsr_ptrs[k])--; return true; }
+                if (ui_in(mx, my, bp)) { if (*adsr_ptrs[k] < 15) (*adsr_ptrs[k])++; return true; }
+            }
+
+            /* Filter section */
+            int fy = ey + 216;
+            if (pt_in(mx, my, ex, fy, 64, 22)) { u->filter_on = !u->filter_on; return true; }
+            static const uint8_t fmodes[3] = {SID_FILT_LP, SID_FILT_BP, SID_FILT_HP};
+            for (int fm = 0; fm < 3; fm++) {
+                if (pt_in(mx, my, ex + 72 + fm * 46, fy, 42, 22)) { u->filter_mode = fmodes[fm]; return true; }
+            }
+            instr_stepper_rects(ex + 76, fy + 30, 140, &bm, &bp);
+            if (ui_in(mx, my, bm)) { int v = (int)u->filter_cutoff - 64; u->filter_cutoff = (uint16_t)(v < 0 ? 0 : v); return true; }
+            if (ui_in(mx, my, bp)) { int v = (int)u->filter_cutoff + 64; u->filter_cutoff = (uint16_t)(v > 2047 ? 2047 : v); return true; }
+
+            instr_stepper_rects(ex + 296, fy + 30, 120, &bm, &bp);
+            if (ui_in(mx, my, bm)) { if (u->filter_res > 0) u->filter_res--; return true; }
+            if (ui_in(mx, my, bp)) { if (u->filter_res < 15) u->filter_res++; return true; }
+
+            /* LFO section */
+            int ly = ey + 306;
+            for (int t = 0; t < 4; t++) {
+                if (pt_in(mx, my, ex + t * 68, ly, 62, 22)) { u->lfo_target = (uint8_t)t; return true; }
+            }
+            instr_stepper_rects(ex + 76, ly + 30, 140, &bm, &bp);
+            if (ui_in(mx, my, bm)) { u->lfo_rate_hz -= 0.5f; if (u->lfo_rate_hz < 0.5f) u->lfo_rate_hz = 0.5f; return true; }
+            if (ui_in(mx, my, bp)) { u->lfo_rate_hz += 0.5f; if (u->lfo_rate_hz > 12.0f) u->lfo_rate_hz = 12.0f; return true; }
+
+            instr_stepper_rects(ex + 296, ly + 30, 120, &bm, &bp);
+            int dstep = (u->lfo_target == INSTR_LFO_FREQ) ? 4 : 40;
+            if (ui_in(mx, my, bm)) { int v = (int)u->lfo_depth - dstep; u->lfo_depth = (uint16_t)(v < 0 ? 0 : v); return true; }
+            if (ui_in(mx, my, bp)) { int v = (int)u->lfo_depth + dstep; u->lfo_depth = (uint16_t)(v > 500 ? 500 : v); return true; }
+        } else {
+            /* FM Algorithm 0..7 */
+            for (int a = 0; a < 8; a++) {
+                int ax = ex + (a % 4) * 44;
+                int ay = ey + 26 + (a / 4) * 26;
+                if (pt_in(mx, my, ax, ay, 40, 22)) { u->algo = (uint8_t)a; return true; }
+            }
+            /* FB stepper */
+            instr_stepper_rects(ex + 40, ey + 82, 132, &bm, &bp);
+            if (ui_in(mx, my, bm)) { if (u->fb > 0) u->fb--; return true; }
+            if (ui_in(mx, my, bp)) { if (u->fb < 7) u->fb++; return true; }
+
+            /* 4-Operator matrix */
+            int mat_y = ey + 132;
+            int col_w = (L->instr_editor.w - 64) / 7;
+            if (col_w < 54) col_w = 54;
+            for (int op = 0; op < 4; op++) {
+                int oy = mat_y + 20 + op * 68;
+                InstrFmOp *o = &u->ops[op];
+                uint8_t *ptrs[7] = {&o->mul, &o->tl, &o->ar, &o->dr, &o->sl, &o->rr, &o->vel_sens};
+                uint8_t  maxv[7] = {15, 127, 31, 31, 15, 15, 7};
+                uint8_t  step[7] = {1, 4, 2, 2, 1, 1, 1};
+                for (int c = 0; c < 7; c++) {
+                    int cx = ex + 44 + c * col_w;
+                    /* Top half = +, Bottom half = - */
+                    if (pt_in(mx, my, cx, oy + 20, col_w - 4, 18)) {
+                        int v = (int)*ptrs[c] + step[c];
+                        *ptrs[c] = (uint8_t)(v > maxv[c] ? maxv[c] : v);
+                        return true;
+                    }
+                    if (pt_in(mx, my, cx, oy + 40, col_w - 4, 18)) {
+                        int v = (int)*ptrs[c] - step[c];
+                        *ptrs[c] = (uint8_t)(v < 0 ? 0 : v);
+                        return true;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /* 4. Right Column: RSLAB Code Preview */
+    if (ui_in(mx, my, L->instr_code)) {
+        if (pt_in(mx, my, L->instr_code.x + L->instr_code.w - 116, L->instr_code.y + 4, 52, 20)) {
+            char code[2048];
+            instr_format_rslab(def, code, sizeof(code));
+            SDL_SetClipboardText(code);
+            snprintf(gui->status_msg, sizeof(gui->status_msg), "Copied instrument \"%s\" .rslab block to clipboard!", def->id);
+            return true;
+        }
+        if (pt_in(mx, my, L->instr_code.x + L->instr_code.w - 58, L->instr_code.y + 4, 50, 20)) {
+            char code[2048];
+            instr_format_rslab(def, code, sizeof(code));
+            cmd_log_push(gui, code);
+            snprintf(gui->status_msg, sizeof(gui->status_msg), "Logged instrument \"%s\" to Console.", def->id);
+            return true;
+        }
+        return true;
+    }
+
+    /* 5. Bottom Strip: Audition Controls & 2-Octave Piano Keyboard */
+    if (ui_in(mx, my, L->instr_kbd)) {
+        int kx = L->instr_kbd.x + 8;
+        int ky = L->instr_kbd.y + 10;
+        if (pt_in(mx, my, kx, ky, 98, 24)) {
+            int note = (gui->instr_oct + 1) * 12; /* C of current octave */
+            SDL_LockMutex(cli->lock);
+            instr_audition_note_on(&gui->instr_audition, cli->rack, def, note, 110, SDL_GetTicks(), 750);
+            SDL_UnlockMutex(cli->lock);
+            snprintf(gui->status_msg, sizeof(gui->status_msg), "Auditioning \"%s\" (C%d)...", def->id, gui->instr_oct);
+            return true;
+        }
+        if (pt_in(mx, my, kx + 104, ky, 106, 24)) {
+            int root = (gui->instr_oct + 1) * 12;
+            uint32_t now = SDL_GetTicks();
+            SDL_LockMutex(cli->lock);
+            instr_audition_note_on(&gui->instr_audition, cli->rack, def, root, 108, now, 1100);
+            instr_audition_note_on(&gui->instr_audition, cli->rack, def, root + 4, 102, now + 90, 1010);
+            instr_audition_note_on(&gui->instr_audition, cli->rack, def, root + 7, 104, now + 180, 920);
+            SDL_UnlockMutex(cli->lock);
+            snprintf(gui->status_msg, sizeof(gui->status_msg), "Auditioning \"%s\" C%d major chord...", def->id, gui->instr_oct);
+            return true;
+        }
+        if (pt_in(mx, my, kx, ky + 32, 64, 24)) {
+            SDL_LockMutex(cli->lock);
+            instr_audition_stop_all(&gui->instr_audition, cli->rack);
+            SDL_UnlockMutex(cli->lock);
+            return true;
+        }
+        UiRect bm, bp;
+        instr_stepper_rects(kx + 72, ky + 34, 138, &bm, &bp);
+        if (ui_in(mx, my, bm)) { if (gui->instr_oct > 1) gui->instr_oct--; return true; }
+        if (ui_in(mx, my, bp)) { if (gui->instr_oct < 6) gui->instr_oct++; return true; }
+
+        int hit_note = gui_instr_kbd_hit(L->instr_kbd, gui->instr_oct, mx, my);
+        if (hit_note >= 0) {
+            SDL_LockMutex(cli->lock);
+            if (gui->instr_held_note >= 0) {
+                instr_audition_note_off(&gui->instr_audition, cli->rack, gui->instr_held_note);
+            }
+            gui->instr_held_note = hit_note;
+            instr_audition_note_on(&gui->instr_audition, cli->rack, def, hit_note, 112, SDL_GetTicks(), 0);
+            SDL_UnlockMutex(cli->lock);
+            return true;
+        }
+        return true;
+    }
+    return false;
+}
+
+static void gui_render_instr_tab(SDL_Renderer *r, GuiState *gui, const GuiLayout *L) {
+    if (gui->instr_sel < 0) gui->instr_sel = 0;
+    if (gui->instr_sel >= gui->instr_bank.count) gui->instr_sel = gui->instr_bank.count - 1;
+    InstrumentDef *def = &gui->instr_bank.items[gui->instr_sel];
+    if (gui->instr_unit_sel < 0) gui->instr_unit_sel = 0;
+    if (gui->instr_unit_sel >= def->unit_count) gui->instr_unit_sel = def->unit_count - 1;
+    InstrumentUnit *u = &def->units[gui->instr_unit_sel];
+
+    /* 1. Left Column: Instrument Bank */
+    fill_rect(r, L->instr_list.x, L->instr_list.y, L->instr_list.w, L->instr_list.h, C_PANEL);
+    draw_rect(r, L->instr_list.x, L->instr_list.y, L->instr_list.w, L->instr_list.h, C_CYAN);
+    draw_text(r, L->instr_list.x + 8, L->instr_list.y + 7, "INSTRUMENTS", C_CYAN, 1);
+
+    int bx = L->instr_list.x + 8;
+    int bw = (L->instr_list.w - 24) / 3;
+    int by = L->instr_list.y + 24;
+    const char *act_lbl[3] = {"+NEW", "DUP", "DEL"};
+    Color act_col[3] = {C_GREEN, C_CYAN, C_AMBER};
+    for (int i = 0; i < 3; i++) {
+        int x = bx + i * (bw + 4);
+        fill_rect(r, x, by, bw, 22, C_ACCENT);
+        draw_rect(r, x, by, bw, 22, act_col[i]);
+        int tx = x + (bw - (int)strlen(act_lbl[i]) * 8) / 2;
+        draw_text(r, tx, by + 7, act_lbl[i], act_col[i], 1);
+    }
+
+    /* ID edit box */
+    fill_rect(r, L->instr_list.x + 8, L->instr_list.y + 52, L->instr_list.w - 16, 24, C_BG);
+    draw_rect(r, L->instr_list.x + 8, L->instr_list.y + 52, L->instr_list.w - 16, 24,
+              gui->instr_id_focused ? C_CYAN : C_BORDER);
+    char idbuf[64];
+    snprintf(idbuf, sizeof(idbuf), "ID:%s%s", def->id, gui->instr_id_focused ? "_" : "");
+    draw_text(r, L->instr_list.x + 12, L->instr_list.y + 60, idbuf, gui->instr_id_focused ? C_CYAN : C_TEXT, 1);
+
+    int list_y = L->instr_list.y + 84;
+    for (int i = 0; i < gui->instr_bank.count; i++) {
+        int iy = list_y + i * 26;
+        if (iy + 24 > L->instr_list.y + L->instr_list.h - 4) break;
+        bool sel = (i == gui->instr_sel);
+        const InstrumentDef *d = &gui->instr_bank.items[i];
+        fill_rect(r, L->instr_list.x + 8, iy, L->instr_list.w - 16, 24, sel ? (Color){36, 62, 102, 255} : C_BG);
+        draw_rect(r, L->instr_list.x + 8, iy, L->instr_list.w - 16, 24, sel ? C_CYAN : C_BORDER);
+        char row[40];
+        snprintf(row, sizeof(row), "%.18s", d->id);
+        draw_text(r, L->instr_list.x + 14, iy + 8, row, sel ? C_TEXT : C_DIM, 1);
+        char badge[8];
+        snprintf(badge, sizeof(badge), "%dU", d->unit_count);
+        draw_text(r, L->instr_list.x + L->instr_list.w - 34, iy + 8, badge, sel ? C_AMBER : C_DIM, 1);
+    }
+
+    /* 2. Center Top: Multi-Unit Bar */
+    fill_rect(r, L->instr_units.x, L->instr_units.y, L->instr_units.w, L->instr_units.h, C_PANEL);
+    draw_rect(r, L->instr_units.x, L->instr_units.y, L->instr_units.w, L->instr_units.h, C_BORDER);
+    int ux = L->instr_units.x + 8;
+    int uy = L->instr_units.y + 8;
+    for (int i = 0; i < def->unit_count; i++) {
+        bool sel = (i == gui->instr_unit_sel);
+        const InstrumentUnit *ui = &def->units[i];
+        Color uc = ui->enabled ? (ui->kind == INSTR_UNIT_FM ? C_AMBER : C_GREEN) : C_DIM;
+        fill_rect(r, ux + i * 70, uy, 66, 24, sel ? (Color){36, 62, 102, 255} : C_BG);
+        draw_rect(r, ux + i * 70, uy, 66, 24, sel ? uc : C_BORDER);
+        char ulbl[12];
+        snprintf(ulbl, sizeof(ulbl), "U%d:%s", i + 1, ui->kind == INSTR_UNIT_FM ? "FM" : "SUB");
+        draw_text(r, ux + i * 70 + 8, uy + 8, ulbl, sel ? uc : C_DIM, 1);
+    }
+    int ax = ux + def->unit_count * 70 + 4;
+    if (def->unit_count < INSTR_MAX_UNITS) {
+        fill_rect(r, ax, uy, 56, 24, C_ACCENT);
+        draw_rect(r, ax, uy, 56, 24, C_GREEN);
+        draw_text(r, ax + 5, uy + 8, "+UNIT", C_GREEN, 1);
+    }
+    int dx = ax + (def->unit_count < INSTR_MAX_UNITS ? 60 : 0);
+    if (def->unit_count > 1) {
+        fill_rect(r, dx, uy, 56, 24, C_ACCENT);
+        draw_rect(r, dx, uy, 56, 24, C_AMBER);
+        draw_text(r, dx + 5, uy + 8, "-UNIT", C_AMBER, 1);
+    }
+    int onx = L->instr_units.x + L->instr_units.w - 64;
+    fill_rect(r, onx, uy, 56, 24, u->enabled ? (Color){24, 88, 52, 255} : C_BG);
+    draw_rect(r, onx, uy, 56, 24, u->enabled ? C_GREEN : C_BORDER);
+    draw_text(r, onx + (u->enabled ? 18 : 14), uy + 8, u->enabled ? "ON" : "OFF", u->enabled ? C_GREEN : C_DIM, 1);
+
+    /* Row 2: KIND / DELAY / PAN / DETUNE */
+    int r2y = L->instr_units.y + 44;
+    bool is_fm = (u->kind == INSTR_UNIT_FM);
+    fill_rect(r, ux, r2y, 112, 22, is_fm ? (Color){92, 62, 22, 255} : (Color){24, 78, 58, 255});
+    draw_rect(r, ux, r2y, 112, 22, is_fm ? C_AMBER : C_GREEN);
+    draw_text(r, ux + (is_fm ? 24 : 12), r2y + 7, is_fm ? "FM SYNTH" : "SUBTRACTIVE", is_fm ? C_AMBER : C_GREEN, 1);
+
+    char sbuf[24];
+    int sx = ux + 122;
+    draw_text(r, sx + 28, r2y - 11, "DELAY", C_DIM, 1);
+    snprintf(sbuf, sizeof(sbuf), "%dms", u->delay_ms);
+    instr_draw_stepper(r, sx, r2y, 108, sbuf, C_CYAN);
+
+    sx += 116;
+    draw_text(r, sx + 38, r2y - 11, "PAN", C_DIM, 1);
+    if (u->pan < 96) snprintf(sbuf, sizeof(sbuf), "L%u", (unsigned)u->pan);
+    else if (u->pan > 160) snprintf(sbuf, sizeof(sbuf), "R%u", (unsigned)u->pan);
+    else snprintf(sbuf, sizeof(sbuf), "CTR");
+    instr_draw_stepper(r, sx, r2y, 104, sbuf, C_TEXT);
+
+    sx += 112;
+    draw_text(r, sx + 26, r2y - 11, "DETUNE", C_DIM, 1);
+    snprintf(sbuf, sizeof(sbuf), "%+dc", (int)u->detune_cents);
+    instr_draw_stepper(r, sx, r2y, 108, sbuf, C_AMBER);
+
+    /* 3. Center Main: Parameter Editor */
+    fill_rect(r, L->instr_editor.x, L->instr_editor.y, L->instr_editor.w, L->instr_editor.h, C_PANEL);
+    draw_rect(r, L->instr_editor.x, L->instr_editor.y, L->instr_editor.w, L->instr_editor.h, is_fm ? C_AMBER : C_GREEN);
+    int ex = L->instr_editor.x + 10;
+    int ey = L->instr_editor.y;
+
+    if (!is_fm) {
+        draw_text(r, ex, ey + 8, "OSCILLATOR", C_GREEN, 1);
+        static const char *wnames[4] = {"TRI", "SAW", "PULSE", "NOISE"};
+        static const uint8_t wbits[4] = {SID_CTRL_TRI, SID_CTRL_SAW, SID_CTRL_PULSE, SID_CTRL_NOISE};
+        for (int w = 0; w < 4; w++) {
+            bool act = (u->wave & wbits[w]) != 0;
+            fill_rect(r, ex + w * 68, ey + 26, 62, 22, act ? (Color){28, 78, 52, 255} : C_BG);
+            draw_rect(r, ex + w * 68, ey + 26, 62, 22, act ? C_GREEN : C_BORDER);
+            int tx = ex + w * 68 + (62 - (int)strlen(wnames[w]) * 8) / 2;
+            draw_text(r, tx, ey + 33, wnames[w], act ? C_GREEN : C_DIM, 1);
+        }
+        draw_text(r, ex + 286, ey + 8, "PULSE WIDTH", C_DIM, 1);
+        snprintf(sbuf, sizeof(sbuf), "PW %d%%", (u->pw * 100 + 2047) / 4095);
+        instr_draw_stepper(r, ex + 286, ey + 26, 130, sbuf, C_CYAN);
+
+        /* ADSR */
+        draw_text(r, ex, ey + 64, "ENVELOPE (ADSR)", C_CYAN, 1);
+        static const char *albl[4] = {"ATTACK", "DECAY", "SUSTAIN", "RELEASE"};
+        uint8_t aval[4] = {u->attack, u->decay, u->sustain, u->release};
+        for (int k = 0; k < 4; k++) {
+            int ry = ey + 82 + k * 26;
+            draw_text(r, ex, ry + 6, albl[k], C_TEXT, 1);
+            snprintf(sbuf, sizeof(sbuf), "%2u / 15", (unsigned)aval[k]);
+            instr_draw_stepper(r, ex + 76, ry, 140, sbuf, C_CYAN);
+        }
+        int gbox_x = ex + 232;
+        int gbox_w = L->instr_editor.w - 252;
+        if (gbox_w > 90) {
+            gui_instr_draw_adsr(r, ui_rect(gbox_x, ey + 80, gbox_w, 106), u->attack, u->decay, u->sustain, u->release);
+        }
+
+        /* Filter */
+        int fy = ey + 216;
+        draw_text(r, ex, fy - 16, "MULTIMODE FILTER", C_AMBER, 1);
+        fill_rect(r, ex, fy, 64, 22, u->filter_on ? (Color){92, 62, 22, 255} : C_BG);
+        draw_rect(r, ex, fy, 64, 22, u->filter_on ? C_AMBER : C_BORDER);
+        draw_text(r, ex + 10, fy + 7, u->filter_on ? "FILT:ON" : "FILT:--", u->filter_on ? C_AMBER : C_DIM, 1);
+
+        static const char *fnames[3] = {"LP", "BP", "HP"};
+        static const uint8_t fmodes[3] = {SID_FILT_LP, SID_FILT_BP, SID_FILT_HP};
+        for (int fm = 0; fm < 3; fm++) {
+            bool act = (u->filter_mode == fmodes[fm]);
+            fill_rect(r, ex + 72 + fm * 46, fy, 42, 22, act ? (Color){36, 62, 102, 255} : C_BG);
+            draw_rect(r, ex + 72 + fm * 46, fy, 42, 22, act ? C_CYAN : C_BORDER);
+            draw_text(r, ex + 72 + fm * 46 + 13, fy + 7, fnames[fm], act ? C_CYAN : C_DIM, 1);
+        }
+
+        draw_text(r, ex, fy + 36, "CUTOFF", C_TEXT, 1);
+        snprintf(sbuf, sizeof(sbuf), "%4u", (unsigned)u->filter_cutoff);
+        instr_draw_stepper(r, ex + 76, fy + 30, 140, sbuf, C_AMBER);
+
+        draw_text(r, ex + 232, fy + 36, "RES", C_TEXT, 1);
+        snprintf(sbuf, sizeof(sbuf), "%2u / 15", (unsigned)u->filter_res);
+        instr_draw_stepper(r, ex + 296, fy + 30, 120, sbuf, C_AMBER);
+
+        /* LFO */
+        int ly = ey + 306;
+        draw_text(r, ex, ly - 16, "LFO MODULATION", C_MAGENTA, 1);
+        static const char *lnames[4] = {"OFF", "FREQ", "PW", "CUTOFF"};
+        for (int t = 0; t < 4; t++) {
+            bool act = (u->lfo_target == (uint8_t)t);
+            fill_rect(r, ex + t * 68, ly, 62, 22, act ? (Color){92, 28, 78, 255} : C_BG);
+            draw_rect(r, ex + t * 68, ly, 62, 22, act ? C_MAGENTA : C_BORDER);
+            int tx = ex + t * 68 + (62 - (int)strlen(lnames[t]) * 8) / 2;
+            draw_text(r, tx, ly + 7, lnames[t], act ? C_MAGENTA : C_DIM, 1);
+        }
+        draw_text(r, ex, ly + 36, "RATE", C_TEXT, 1);
+        snprintf(sbuf, sizeof(sbuf), "%.1f Hz", (double)u->lfo_rate_hz);
+        instr_draw_stepper(r, ex + 76, ly + 30, 140, sbuf, C_MAGENTA);
+
+        draw_text(r, ex + 232, ly + 36, "DEPTH", C_TEXT, 1);
+        snprintf(sbuf, sizeof(sbuf), "%u", (unsigned)u->lfo_depth);
+        instr_draw_stepper(r, ex + 296, ly + 30, 120, sbuf, C_MAGENTA);
+    } else {
+        /* FM Algorithm & Feedback */
+        draw_text(r, ex, ey + 8, "FM ALGORITHM (0..7)", C_AMBER, 1);
+        for (int a = 0; a < 8; a++) {
+            bool act = (u->algo == (uint8_t)a);
+            int ax2 = ex + (a % 4) * 44;
+            int ay2 = ey + 26 + (a / 4) * 26;
+            fill_rect(r, ax2, ay2, 40, 22, act ? (Color){92, 62, 22, 255} : C_BG);
+            draw_rect(r, ax2, ay2, 40, 22, act ? C_AMBER : C_BORDER);
+            char ab[8];
+            snprintf(ab, sizeof(ab), "A%d", a);
+            draw_text(r, ax2 + 12, ay2 + 7, ab, act ? C_AMBER : C_DIM, 1);
+        }
+        draw_text(r, ex, ey + 88, "FB", C_TEXT, 1);
+        snprintf(sbuf, sizeof(sbuf), "%u / 7", (unsigned)u->fb);
+        instr_draw_stepper(r, ex + 40, ey + 82, 132, sbuf, C_AMBER);
+
+        int dbox_x = ex + 190;
+        int dbox_w = L->instr_editor.w - 210;
+        if (dbox_w > 120) {
+            gui_instr_draw_fm_algo(r, ui_rect(dbox_x, ey + 14, dbox_w, 96), u->algo, u->fb);
+        }
+
+        /* 4-Operator Matrix */
+        int mat_y = ey + 132;
+        draw_text(r, ex, mat_y, "4-OPERATOR MATRIX  (CYAN=CARRIER  AMBER=MOD  CLICK TOP:+ / BOT:-)", C_CYAN, 1);
+        int col_w = (L->instr_editor.w - 64) / 7;
+        if (col_w < 54) col_w = 54;
+        static const char *cols[7] = {"MUL", "TL", "AR", "DR", "SL", "RR", "VEL"};
+
+        for (int op = 0; op < 4; op++) {
+            int oy = mat_y + 20 + op * 68;
+            bool car = instr_fm_op_is_carrier(u->algo, op);
+            Color oc = car ? C_CYAN : C_AMBER;
+            fill_rect(r, ex, oy, L->instr_editor.w - 20, 62, C_BG);
+            draw_rect(r, ex, oy, L->instr_editor.w - 20, 62, oc);
+
+            char oplbl[8];
+            snprintf(oplbl, sizeof(oplbl), "OP%d", op + 1);
+            draw_text(r, ex + 6, oy + 14, oplbl, oc, 1);
+            draw_text(r, ex + 6, oy + 32, car ? "CAR" : "MOD", C_DIM, 1);
+
+            const InstrFmOp *o = &u->ops[op];
+            uint8_t vals[7] = {o->mul, o->tl, o->ar, o->dr, o->sl, o->rr, o->vel_sens};
+            for (int c = 0; c < 7; c++) {
+                int cx = ex + 44 + c * col_w;
+                draw_text(r, cx + 6, oy + 4, cols[c], C_DIM, 1);
+                fill_rect(r, cx, oy + 20, col_w - 4, 18, C_PANEL);
+                draw_rect(r, cx, oy + 20, col_w - 4, 18, C_BORDER);
+                snprintf(sbuf, sizeof(sbuf), "+ %u", (unsigned)vals[c]);
+                draw_text(r, cx + 6, oy + 25, sbuf, oc, 1);
+
+                fill_rect(r, cx, oy + 40, col_w - 4, 18, C_ACCENT);
+                draw_rect(r, cx, oy + 40, col_w - 4, 18, C_BORDER);
+                draw_text(r, cx + (col_w - 12) / 2, oy + 45, "-", C_TEXT, 1);
+            }
+        }
+    }
+
+    /* 4. Right Column: Live .rslab Preview */
+    fill_rect(r, L->instr_code.x, L->instr_code.y, L->instr_code.w, L->instr_code.h, C_PANEL);
+    draw_rect(r, L->instr_code.x, L->instr_code.y, L->instr_code.w, L->instr_code.h, C_BORDER);
+    draw_text(r, L->instr_code.x + 8, L->instr_code.y + 8, "RSLAB PREVIEW", C_CYAN, 1);
+
+    int cpy_x = L->instr_code.x + L->instr_code.w - 116;
+    fill_rect(r, cpy_x, L->instr_code.y + 4, 52, 20, C_ACCENT);
+    draw_rect(r, cpy_x, L->instr_code.y + 4, 52, 20, C_GREEN);
+    draw_text(r, cpy_x + 10, L->instr_code.y + 10, "COPY", C_GREEN, 1);
+
+    int log_x = L->instr_code.x + L->instr_code.w - 58;
+    fill_rect(r, log_x, L->instr_code.y + 4, 50, 20, C_ACCENT);
+    draw_rect(r, log_x, L->instr_code.y + 4, 50, 20, C_CYAN);
+    draw_text(r, log_x + 13, L->instr_code.y + 10, "LOG", C_CYAN, 1);
+
+    fill_rect(r, L->instr_code.x + 6, L->instr_code.y + 28, L->instr_code.w - 12, L->instr_code.h - 34, C_BG);
+    draw_rect(r, L->instr_code.x + 6, L->instr_code.y + 28, L->instr_code.w - 12, L->instr_code.h - 34, C_BORDER);
+
+    char code[2048];
+    instr_format_rslab(def, code, sizeof(code));
+    int max_chars = (L->instr_code.w - 22) / 8;
+    if (max_chars < 10) max_chars = 10;
+    int max_lines = (L->instr_code.h - 44) / 14;
+    const char *p = code;
+    int line_no = 0;
+    while (*p && (line_no - gui->instr_code_scroll) < max_lines) {
+        const char *nl = strchr(p, '\n');
+        int len = nl ? (int)(nl - p) : (int)strlen(p);
+        if (line_no >= gui->instr_code_scroll) {
+            char line[128];
+            int clen = len < max_chars ? len : max_chars;
+            if (clen >= (int)sizeof(line)) clen = (int)sizeof(line) - 1;
+            memcpy(line, p, (size_t)clen);
+            line[clen] = '\0';
+            Color lc = C_TEXT;
+            if (strstr(line, "instrument ")) lc = C_CYAN;
+            else if (strstr(line, "unit ")) lc = C_GREEN;
+            else if (strstr(line, "//")) lc = C_DIM;
+            else if (strstr(line, "op ") || strstr(line, "algo")) lc = C_AMBER;
+            draw_text(r, L->instr_code.x + 12, L->instr_code.y + 34 + (line_no - gui->instr_code_scroll) * 14, line, lc, 1);
+        }
+        line_no++;
+        if (!nl) break;
+        p = nl + 1;
+    }
+
+    /* 5. Bottom Strip: Audition Controls & 2-Octave Piano Keyboard */
+    fill_rect(r, L->instr_kbd.x, L->instr_kbd.y, L->instr_kbd.w, L->instr_kbd.h, C_PANEL);
+    draw_rect(r, L->instr_kbd.x, L->instr_kbd.y, L->instr_kbd.w, L->instr_kbd.h, C_GREEN);
+
+    int kx = L->instr_kbd.x + 8;
+    int ky = L->instr_kbd.y + 10;
+    fill_rect(r, kx, ky, 98, 24, (Color){24, 88, 52, 255});
+    draw_rect(r, kx, ky, 98, 24, C_GREEN);
+    draw_text(r, kx + 12, ky + 8, "TEST NOTE", C_TEXT, 1);
+
+    fill_rect(r, kx + 104, ky, 106, 24, (Color){36, 62, 102, 255});
+    draw_rect(r, kx + 104, ky, 106, 24, C_CYAN);
+    draw_text(r, kx + 116, ky + 8, "TEST CHORD", C_TEXT, 1);
+
+    fill_rect(r, kx, ky + 32, 64, 24, (Color){115, 32, 42, 255});
+    draw_rect(r, kx, ky + 32, 64, 24, C_AMBER);
+    draw_text(r, kx + 16, ky + 40, "STOP", C_TEXT, 1);
+
+    snprintf(sbuf, sizeof(sbuf), "OCT C%d-B%d", gui->instr_oct, gui->instr_oct + 1);
+    instr_draw_stepper(r, kx + 72, ky + 34, 138, sbuf, C_AMBER);
+    draw_text(r, kx, ky + 66, "Click keys or play MIDI!", C_DIM, 1);
+
+    /* Draw 2-octave clickable keyboard */
+    UiRect ka = instr_kbd_area(L->instr_kbd);
+    const int nwhite = 14;
+    double kw = (double)ka.w / (double)nwhite;
+    for (int i = 0; i < nwhite; i++) {
+        int note = (gui->instr_oct + 1 + (i / 7)) * 12 + instr_kbd_white_semis[i % 7];
+        bool active = (gui->instr_held_note == note);
+        for (int s = 0; s < INSTR_MAX_AUDITION_SLOTS && !active; s++) {
+            if (gui->instr_audition.slots[s].active && gui->instr_audition.slots[s].midi_note == note) active = true;
+        }
+        int wx = ka.x + (int)(i * kw);
+        int ww = (int)((i + 1) * kw) - (int)(i * kw) - 1;
+        fill_rect(r, wx, ka.y, ww, ka.h, active ? C_CYAN : (Color){222, 228, 242, 255});
+        draw_rect(r, wx, ka.y, ww, ka.h, C_BG);
+        if (i % 7 == 0) {
+            char clbl[6];
+            snprintf(clbl, sizeof(clbl), "C%d", gui->instr_oct + (i / 7));
+            draw_text(r, wx + 4, ka.y + ka.h - 14, clbl, C_BG, 1);
+        }
+    }
+    int bh = (ka.h * 58) / 100;
+    int bw2 = (int)(kw * 0.62);
+    if (bw2 < 10) bw2 = 10;
+    for (int i = 0; i < nwhite; i++) {
+        int semi = instr_kbd_black_after[i % 7];
+        if (semi < 0) continue;
+        int note = (gui->instr_oct + 1 + (i / 7)) * 12 + semi;
+        bool active = (gui->instr_held_note == note);
+        for (int s = 0; s < INSTR_MAX_AUDITION_SLOTS && !active; s++) {
+            if (gui->instr_audition.slots[s].active && gui->instr_audition.slots[s].midi_note == note) active = true;
+        }
+        int bx2 = ka.x + (int)((i + 1) * kw) - bw2 / 2;
+        fill_rect(r, bx2, ka.y, bw2, bh, active ? C_GREEN : (Color){26, 30, 48, 255});
+        draw_rect(r, bx2, ka.y, bw2, bh, C_BORDER);
+    }
 }
 
 bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
@@ -2389,6 +3211,22 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         return true;
     }
 
+    if (ev->type == SDL_TEXTINPUT && gui->mode == GUI_MODE_INSTR && gui->instr_id_focused) {
+        InstrumentDef *def = &gui->instr_bank.items[gui->instr_sel];
+        const char *txt = ev->text.text;
+        for (size_t i = 0; txt[i]; i++) {
+            char c = txt[i];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+                size_t len = strlen(def->id);
+                if (len + 1 < sizeof(def->id)) {
+                    def->id[len] = c;
+                    def->id[len + 1] = '\0';
+                }
+            }
+        }
+        return true;
+    }
+
     if (ev->type == SDL_TEXTINPUT && gui->cmd_focused) {
         const char *txt = ev->text.text;
         size_t cur_len = strlen(gui->cmd_input);
@@ -2409,6 +3247,18 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             *cli->quit_flag = true;
             SDL_UnlockMutex(cli->lock);
             return false;
+        }
+
+        if (gui->mode == GUI_MODE_INSTR && gui->instr_id_focused) {
+            InstrumentDef *def = &gui->instr_bank.items[gui->instr_sel];
+            if (sym == SDLK_BACKSPACE) {
+                int len = (int)strlen(def->id);
+                if (len > 0) def->id[len - 1] = '\0';
+            } else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) {
+                if (!def->id[0]) snprintf(def->id, sizeof(def->id), "instrument_%d", gui->instr_sel + 1);
+                gui->instr_id_focused = false;
+            }
+            return true;
         }
 
         if (gui->cmd_focused) {
@@ -2457,11 +3307,17 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (sym == SDLK_F6) { gui->mode = GUI_MODE_ANALYSIS; gui->cmd_focused = false; return true; }
         if (sym == SDLK_F7) { gui->mode = GUI_MODE_CREATE; gui->cmd_focused = false; return true; }
         if (sym == SDLK_F8) { gui->mode = GUI_MODE_CONSOLE; gui->cmd_focused = true; return true; }
+        if (sym == SDLK_F9) { gui->mode = GUI_MODE_INSTR; gui->cmd_focused = false; return true; }
     }
 
     if (ev->type == SDL_MOUSEWHEEL) {
         int mx = 0, my = 0;
         SDL_GetMouseState(&mx, &my);
+        if (gui->mode == GUI_MODE_INSTR && ui_in(mx, my, L.instr_code)) {
+            gui->instr_code_scroll -= ev->wheel.y * 3;
+            if (gui->instr_code_scroll < 0) gui->instr_code_scroll = 0;
+            return true;
+        }
         if (gui->mode == GUI_MODE_VISUAL && ui_in(mx, my, L.vis_score)) {
             SDL_LockMutex(cli->lock);
             if (cli->script->loaded) {
@@ -2582,6 +3438,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         if (ui_in(mx, my, L.mode_btns[2])) { gui->mode = GUI_MODE_ANALYSIS; gui->cmd_focused = false; return true; }
         if (ui_in(mx, my, L.mode_btns[3])) { gui->mode = GUI_MODE_CONSOLE; gui->cmd_focused = true; return true; }
         if (ui_in(mx, my, L.mode_btns[4])) { gui->mode = GUI_MODE_CREATE; gui->cmd_focused = false; return true; }
+        if (ui_in(mx, my, L.mode_btns[5])) { gui->mode = GUI_MODE_INSTR; gui->cmd_focused = false; return true; }
 
         /* Vol - / + */
         if (ui_in(mx, my, L.btn_vol_minus)) {
@@ -2603,6 +3460,9 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
 
         /* Mode-specific controls */
         if (gui->mode == GUI_MODE_CONSOLE) return true;
+        if (gui->mode == GUI_MODE_INSTR) {
+            return gui_handle_instr_click(gui, cli, &L, mx, my);
+        }
         if (gui->mode == GUI_MODE_VISUAL) {
             if (ui_in(mx, my, L.top_right)) {
                 SDL_LockMutex(cli->lock);
@@ -3137,6 +3997,12 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         gui->scrubbing = false;
         gui->filter_drag_fc = false;
         gui->filter_drag_res = false;
+        if (gui->instr_held_note >= 0) {
+            SDL_LockMutex(cli->lock);
+            instr_audition_note_off(&gui->instr_audition, cli->rack, gui->instr_held_note);
+            SDL_UnlockMutex(cli->lock);
+            gui->instr_held_note = -1;
+        }
     }
 
     return true;
@@ -3684,6 +4550,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
     char doc_name[128] = {0}, sid_author[33] = {0}, sid_rel[33] = {0};
 
     SDL_LockMutex(cli->lock);
+    instr_audition_tick(&gui->instr_audition, cli->rack, SDL_GetTicks());
     snap = *cli->rack;
     doc_loaded = cli->script->loaded;
     doc_running = cli->script->running;
@@ -3729,12 +4596,12 @@ void gui_render(GuiState *gui, CliContext *cli) {
     draw_rect(r, L.btn_play.x, L.btn_play.y, L.btn_play.w, L.btn_play.h, doc_running ? C_MAGENTA : C_GREEN);
     draw_text(r, L.btn_play.x + 14, L.btn_play.y + 8, doc_running ? "PAUSE" : "PLAY", C_TEXT, 1);
 
-    /* 4. Mode Switcher: PLAYER / RACK / ANALYSIS / CONSOLE / CREATE */
-    const char *mnames[5] = {"PLAYER", "RACK", "ANALYSIS", "CONSOLE", "CREATE"};
-    const GuiMode mvals[5] = {GUI_MODE_VISUAL, GUI_MODE_RACK, GUI_MODE_ANALYSIS, GUI_MODE_CONSOLE, GUI_MODE_CREATE};
-    for (int m = 0; m < 5; m++) {
+    /* 4. Mode Switcher: PLAYER / RACK / ANALYSIS / CONSOLE / CREATE / INSTR */
+    const char *mnames[6] = {"PLAYER", "RACK", "ANALYSIS", "CONSOLE", "CREATE", "INSTR"};
+    const GuiMode mvals[6] = {GUI_MODE_VISUAL, GUI_MODE_RACK, GUI_MODE_ANALYSIS, GUI_MODE_CONSOLE, GUI_MODE_CREATE, GUI_MODE_INSTR};
+    for (int m = 0; m < 6; m++) {
         bool act = (gui->mode == mvals[m]);
-        Color mc = (m == 0) ? C_MAGENTA : ((m == 1) ? C_GREEN : ((m == 2) ? C_AMBER : ((m == 3) ? C_CYAN : C_GREEN)));
+        Color mc = (m == 0) ? C_MAGENTA : ((m == 1) ? C_GREEN : ((m == 2) ? C_AMBER : ((m == 3) ? C_CYAN : ((m == 4) ? C_GREEN : C_CYAN))));
         UiRect mb = L.mode_btns[m];
         fill_rect(r, mb.x, mb.y, mb.w, mb.h, act ? (Color){36, 62, 102, 255} : C_BG);
         draw_rect(r, mb.x, mb.y, mb.w, mb.h, act ? mc : C_BORDER);
@@ -3821,6 +4688,8 @@ void gui_render(GuiState *gui, CliContext *cli) {
         char cmd_disp[220];
         snprintf(cmd_disp, sizeof(cmd_disp), "CMD> %s%s", gui->cmd_input, gui->cmd_focused ? "_" : "");
         draw_text(r, L.console_input.x + 8, L.console_input.y + 9, cmd_disp, gui->cmd_focused ? C_TEXT : C_DIM, 1);
+    } else if (gui->mode == GUI_MODE_INSTR) {
+        gui_render_instr_tab(r, gui, &L);
     } else if (gui->mode == GUI_MODE_RACK) {
         int view_chip = gui->live_chip;
         if (view_chip < 0) view_chip = 0;
