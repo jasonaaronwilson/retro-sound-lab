@@ -2632,17 +2632,18 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 if (gui->score_window_sec > 2.0) gui->score_window_sec *= 0.5;
                 return true;
             }
-            if (pt_in(mx, my, 988, 358, 26, 18)) {
+            if (pt_in(mx, my, L.vis_score.x + L.vis_score.w - 36, L.vis_score.y + 4, 26, 18)) {
                 if (gui->score_window_sec < 64.0) gui->score_window_sec *= 2.0;
                 return true;
             }
-            if (pt_in(mx, my, 74, 380, 944, 380)) {
+            UiRect roll = ui_rect(L.vis_score.x + 58, L.vis_score.y + 26, L.vis_score.w - 64, L.vis_score.h - 32);
+            if (ui_in(mx, my, roll)) {
                 SDL_LockMutex(cli->lock);
                 double cur_t = cli->script->elapsed_sec;
                 double dur = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
                 double win = gui->score_window_sec > 0.0 ? gui->score_window_sec : 8.0;
                 double t0 = cur_t - win * 0.25;
-                double clicked_t = t0 + ((double)(mx - 74) / 944.0) * win;
+                double clicked_t = t0 + ((double)(mx - roll.x) / (double)roll.w) * win;
                 if (clicked_t < 0.0) clicked_t = 0.0;
                 if (clicked_t > dur) clicked_t = dur;
                 if (cli->script->loaded) script_seek(cli->script, cli->rack, clicked_t);
@@ -3355,7 +3356,7 @@ static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, int px, in
     static const char *const nnames[12] = {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
 
     /* Piano-Roll / Staff Score View */
-    const int gx = 74, gw = 944;
+    const int gx = px + 58, gw = pw - 64;
         const int midi_min = 30, midi_max = 96; /* F#1 .. C7 */
         const int span = midi_max - midi_min + 1;
 
@@ -3460,8 +3461,8 @@ static int gui_find_hovered_score_voice(const GuiState *gui, int px, int py, int
     int mx = 0, my = 0;
     SDL_GetMouseState(&mx, &my);
     const int ax = px + 6, ay = py + 26, ah = ph - 32;
-    const int gx = 74, gw = 944;
-    (void)ax; (void)pw;
+    const int gx = px + 58, gw = pw - 64;
+    (void)ax;
     if (!pt_in(mx, my, gx, ay, gw, ah)) return -1;
 
     double win = gui->score_window_sec > 0.0 ? gui->score_window_sec : 8.0;
