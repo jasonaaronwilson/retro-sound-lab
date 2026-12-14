@@ -44,6 +44,8 @@ typedef struct {
 typedef struct {
     SDL_Window   *window;
     SDL_Renderer *renderer;
+    int           win_w;
+    int           win_h;
 
     /* Top-level workspace mode */
     GuiMode mode;

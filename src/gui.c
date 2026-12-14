@@ -16,6 +16,94 @@
 #define WIN_W 1040
 #define WIN_H 796
 
+/* Responsive UI geometry & layout abstractions */
+typedef struct {
+    int x, y, w, h;
+} UiRect;
+
+static inline UiRect ui_rect(int x, int y, int w, int h) {
+    UiRect r = { x, y, w, h };
+    return r;
+}
+
+static inline bool ui_in(int mx, int my, UiRect rc) {
+    return mx >= rc.x && mx < rc.x + rc.w && my >= rc.y && my < rc.y + rc.h;
+}
+
+typedef struct {
+    int    w, h;
+    int    status_y;
+    UiRect top_bar;
+    UiRect btn_load, btn_save, btn_play;
+    UiRect mode_btns[5];
+    UiRect vol_lbl, btn_vol_minus, btn_vol_plus;
+    UiRect scrub_bar, scrub_track, time_lbl;
+    UiRect workspace;
+    UiRect top_left, top_right;
+    /* Visual Player */
+    UiRect vis_spec, vis_score;
+    /* Console */
+    UiRect console_log, console_input;
+    /* Rack */
+    UiRect rack_chips[4];
+    /* Analysis */
+    UiRect ana_body, ana_edit;
+    /* Create */
+    UiRect create_jam, create_roll;
+} GuiLayout;
+
+static GuiLayout gui_compute_layout(int W, int H) {
+    if (W < WIN_W) W = WIN_W;
+    if (H < 760) H = 760;
+
+    GuiLayout L;
+    memset(&L, 0, sizeof(L));
+    L.w = W;
+    L.h = H;
+    L.status_y = H - 22;
+
+    L.top_bar       = ui_rect(0, 0, W, 38);
+    L.btn_load      = ui_rect(156, 8, 76, 24);
+    L.btn_save      = ui_rect(238, 8, 76, 24);
+    L.btn_play      = ui_rect(320, 8, 76, 24);
+
+    const int mx_pos[5] = {412, 494, 572, 664, 754};
+    const int mw_val[5] = {76, 72, 86, 82, 74};
+    for (int m = 0; m < 5; m++) {
+        L.mode_btns[m] = ui_rect(mx_pos[m], 8, mw_val[m], 24);
+    }
+
+    L.btn_vol_plus  = ui_rect(W - 48, 8, 24, 24);
+    L.btn_vol_minus = ui_rect(W - 80, 8, 24, 24);
+    L.vol_lbl       = ui_rect(W - 148, 16, 60, 16);
+
+    L.scrub_bar     = ui_rect(16, 42, W - 32, 26);
+    L.scrub_track   = ui_rect(370, 49, W - 560, 12);
+    L.time_lbl      = ui_rect(W - 176, 51, 152, 16);
+
+    L.workspace     = ui_rect(16, 76, W - 32, H - 106);
+    int half_w      = (L.workspace.w - 16) / 2;
+    L.top_left      = ui_rect(16, 76, half_w, 142);
+    L.top_right     = ui_rect(16 + half_w + 16, 76, L.workspace.w - half_w - 16, 142);
+
+    L.vis_spec      = ui_rect(16, 226, L.workspace.w, 120);
+    L.vis_score     = ui_rect(16, 354, L.workspace.w, H - 384);
+
+    L.console_log   = ui_rect(22, 106, L.workspace.w - 12, L.workspace.h - 74);
+    L.console_input = ui_rect(22, L.workspace.y + L.workspace.h - 34, L.workspace.w - 12, 26);
+
+    for (int k = 0; k < 4; k++) {
+        L.rack_chips[k] = ui_rect(16, 224 + k * 136, L.workspace.w, 132);
+    }
+
+    L.ana_body      = ui_rect(16, 228, L.workspace.w, H - 258);
+    L.ana_edit      = ui_rect(L.ana_body.x + L.ana_body.w - 68, L.ana_body.y + 4, 60, 18);
+
+    L.create_jam    = ui_rect(16, 398, L.workspace.w, 102);
+    L.create_roll   = ui_rect(16, 508, L.workspace.w, H - 538);
+    return L;
+}
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -121,8 +209,8 @@ static void cmd_log_push(GuiState *gui, const char *msg) {
     }
 }
 
-static void scrub_to_x(CliContext *cli, int mx) {
-    const int sx = 370, sw = 480;
+static void scrub_to_x(const GuiLayout *L, CliContext *cli, int mx) {
+    const int sx = L->scrub_track.x, sw = L->scrub_track.w > 1 ? L->scrub_track.w : 1;
     double frac = (double)(mx - sx) / (double)sw;
     if (frac < 0.0) frac = 0.0;
     if (frac > 1.0) frac = 1.0;
@@ -548,9 +636,12 @@ bool gui_init(GuiState *gui) {
     gui->window = SDL_CreateWindow(
         "Retro Sound Lab - Multi-Chip Rack (SID / YM2612 / YM2608)",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        WIN_W, WIN_H, SDL_WINDOW_SHOWN
+        WIN_W, WIN_H, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE
     );
     if (!gui->window) return false;
+    SDL_SetWindowMinimumSize(gui->window, WIN_W, 760);
+    gui->win_w = WIN_W;
+    gui->win_h = WIN_H;
 
     gui->renderer = SDL_CreateRenderer(
         gui->window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC
@@ -1832,6 +1923,14 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         SDL_UnlockMutex(cli->lock);
         return false;
     }
+    if (ev->type == SDL_WINDOWEVENT &&
+        (ev->window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+         ev->window.event == SDL_WINDOWEVENT_RESIZED)) {
+        gui->win_w = ev->window.data1;
+        gui->win_h = ev->window.data2;
+        return true;
+    }
+    GuiLayout L = gui_compute_layout(gui->win_w, gui->win_h);
 
     /* Modal 6502 disassembly dialog */
     if (gui->dis_dialog_open) {
@@ -2363,7 +2462,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
     if (ev->type == SDL_MOUSEWHEEL) {
         int mx = 0, my = 0;
         SDL_GetMouseState(&mx, &my);
-        if (gui->mode == GUI_MODE_VISUAL && pt_in(mx, my, 16, 354, 1008, 412)) {
+        if (gui->mode == GUI_MODE_VISUAL && ui_in(mx, my, L.vis_score)) {
             SDL_LockMutex(cli->lock);
             if (cli->script->loaded) {
                 double dur = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
@@ -2376,7 +2475,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return true;
         }
         if (gui->mode == GUI_MODE_ANALYSIS) {
-            const int vis_rows = 26;
+            const int vis_rows = (L.ana_body.h - 32) / 14;
             if (pt_in(mx, my, 16, 228, 1008, 408)) {
                 if (gui->analysis_view == 1) {
                     int max_s = gui->dis_listing.count - vis_rows;
@@ -2409,7 +2508,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
 
     if (ev->type == SDL_MOUSEMOTION) {
         if (gui->scrubbing) {
-            scrub_to_x(cli, ev->motion.x);
+            scrub_to_x(&L, cli, ev->motion.x);
             gui_sync_script_to_scrub(gui, cli);
             return true;
         }
@@ -2444,18 +2543,18 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
     if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
         int mx = ev->button.x, my = ev->button.y;
 
-        gui->cmd_focused = (gui->mode == GUI_MODE_CONSOLE) && pt_in(mx, my, 16, 76, 1008, 690);
+        gui->cmd_focused = (gui->mode == GUI_MODE_CONSOLE) && ui_in(mx, my, L.workspace);
 
         /* Scrubber bar */
-        if (pt_in(mx, my, 370, 42, 480, 26)) {
+        if (ui_in(mx, my, L.scrub_bar) && mx >= L.scrub_track.x - 4 && mx <= L.scrub_track.x + L.scrub_track.w + 4) {
             gui->scrubbing = true;
-            scrub_to_x(cli, mx);
+            scrub_to_x(&L, cli, mx);
             gui_sync_script_to_scrub(gui, cli);
             return true;
         }
 
         /* 1. Load... dialog button */
-        if (pt_in(mx, my, 156, 8, 76, 24)) {
+        if (ui_in(mx, my, L.btn_load)) {
             gui->load_dialog_open = true;
             gui->pick_dir_mode = false;
             browser_scan_dir(gui, gui->browser_dir[0] ? gui->browser_dir : ".");
@@ -2463,7 +2562,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
 
         /* 2. Save... button */
-        if (pt_in(mx, my, 238, 8, 76, 24)) {
+        if (ui_in(mx, my, L.btn_save)) {
             gui->save_dialog_open = true;
             gui->save_is_export = false;
             gui->save_is_listing = false;
@@ -2472,20 +2571,20 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
 
         /* 3. Play / Pause button */
-        if (pt_in(mx, my, 320, 8, 76, 24)) {
+        if (ui_in(mx, my, L.btn_play)) {
             gui_toggle_play_pause(gui, cli);
             return true;
         }
 
         /* 4. Workspace Mode Switcher: PLAYER / RACK / ANALYSIS / CONSOLE / CREATE */
-        if (pt_in(mx, my, 412, 8, 76, 24)) { gui->mode = GUI_MODE_VISUAL; gui->cmd_focused = false; return true; }
-        if (pt_in(mx, my, 494, 8, 72, 24)) { gui->mode = GUI_MODE_RACK; gui->cmd_focused = false; return true; }
-        if (pt_in(mx, my, 572, 8, 86, 24)) { gui->mode = GUI_MODE_ANALYSIS; gui->cmd_focused = false; return true; }
-        if (pt_in(mx, my, 664, 8, 82, 24)) { gui->mode = GUI_MODE_CONSOLE; gui->cmd_focused = true; return true; }
-        if (pt_in(mx, my, 754, 8, 74, 24)) { gui->mode = GUI_MODE_CREATE; gui->cmd_focused = false; return true; }
+        if (ui_in(mx, my, L.mode_btns[0])) { gui->mode = GUI_MODE_VISUAL; gui->cmd_focused = false; return true; }
+        if (ui_in(mx, my, L.mode_btns[1])) { gui->mode = GUI_MODE_RACK; gui->cmd_focused = false; return true; }
+        if (ui_in(mx, my, L.mode_btns[2])) { gui->mode = GUI_MODE_ANALYSIS; gui->cmd_focused = false; return true; }
+        if (ui_in(mx, my, L.mode_btns[3])) { gui->mode = GUI_MODE_CONSOLE; gui->cmd_focused = true; return true; }
+        if (ui_in(mx, my, L.mode_btns[4])) { gui->mode = GUI_MODE_CREATE; gui->cmd_focused = false; return true; }
 
         /* Vol - / + */
-        if (pt_in(mx, my, 960, 8, 24, 24)) {
+        if (ui_in(mx, my, L.btn_vol_minus)) {
             SDL_LockMutex(cli->lock);
             uint8_t v = cli->rack->master_vol;
             if (v > 0) v--;
@@ -2493,7 +2592,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             SDL_UnlockMutex(cli->lock);
             return true;
         }
-        if (pt_in(mx, my, 992, 8, 24, 24)) {
+        if (ui_in(mx, my, L.btn_vol_plus)) {
             SDL_LockMutex(cli->lock);
             uint8_t v = cli->rack->master_vol;
             if (v < 15) v++;
@@ -2505,13 +2604,13 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         /* Mode-specific controls */
         if (gui->mode == GUI_MODE_CONSOLE) return true;
         if (gui->mode == GUI_MODE_VISUAL) {
-            if (pt_in(mx, my, 520, 76, 504, 142)) {
+            if (ui_in(mx, my, L.top_right)) {
                 SDL_LockMutex(cli->lock);
                 int tv = rack_total_voices(cli->rack);
                 int clicked_gv = -1;
                 for (int gv = 0; gv < tv; gv++) {
                     int bx, by, cw, ch;
-                    gui_visual_voice_rect(520, 76, 504, 142, tv, gv, &bx, &by, &cw, &ch);
+                    gui_visual_voice_rect(L.top_right.x, L.top_right.y, L.top_right.w, L.top_right.h, tv, gv, &bx, &by, &cw, &ch);
                     if (!pt_in(mx, my, bx, by, cw, ch)) continue;
                     if (pt_in(mx, my, bx + cw - 22, by, 22, ch)) {
                         bool m = !rack_is_voice_muted(cli->rack, gv);
@@ -2752,13 +2851,13 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             }
             if (gui->analysis_view == 0) {
                 /* Small Edit button in RSLAB Script header bar */
-                if (pt_in(mx, my, 956, 232, 60, 18)) {
+                if (ui_in(mx, my, L.ana_edit)) {
                     gui_edit_rslab_script(gui, cli);
                     return true;
                 }
                 /* Click on a RSLAB Script line to move main scrubber & inspect registers */
-                if (pt_in(mx, my, 22, 254, 996, 376)) {
-                    int row = (my - 258) / 14;
+                if (pt_in(mx, my, L.ana_body.x + 6, L.ana_body.y + 26, L.ana_body.w - 12, L.ana_body.h - 32)) {
+                    int row = (my - (L.ana_body.y + 30)) / 14;
                     int idx = gui->scr_scroll + row;
                     if (row >= 0 && idx >= 0 && idx < gui->scr_listing.count) {
                         gui->scr_selected_line = idx;
@@ -2779,22 +2878,23 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 }
             } else if (gui->analysis_view == 2) {
                 /* Score view header controls: Zoom -/+ */
-                if (pt_in(mx, my, 856, 232, 26, 18)) {
+                if (pt_in(mx, my, L.ana_body.x + L.ana_body.w - 168, L.ana_body.y + 4, 26, 18)) {
                     if (gui->score_window_sec > 2.0) gui->score_window_sec *= 0.5;
                     return true;
                 }
-                if (pt_in(mx, my, 988, 232, 26, 18)) {
+                if (pt_in(mx, my, L.ana_body.x + L.ana_body.w - 36, L.ana_body.y + 4, 26, 18)) {
                     if (gui->score_window_sec < 64.0) gui->score_window_sec *= 2.0;
                     return true;
                 }
                 /* Click in Piano-Roll score area -> seek to time */
-                if (pt_in(mx, my, 74, 254, 944, 376)) {
+                UiRect roll = ui_rect(L.ana_body.x + 58, L.ana_body.y + 26, L.ana_body.w - 64, L.ana_body.h - 32);
+                if (ui_in(mx, my, roll)) {
                     SDL_LockMutex(cli->lock);
                     double cur_t = cli->script->elapsed_sec;
                     double dur = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
                     double win = gui->score_window_sec > 0.0 ? gui->score_window_sec : 8.0;
                     double t0 = cur_t - win * 0.25;
-                    double clicked_t = t0 + ((double)(mx - 74) / 944.0) * win;
+                    double clicked_t = t0 + ((double)(mx - roll.x) / (double)roll.w) * win;
                     if (clicked_t < 0.0) clicked_t = 0.0;
                     if (clicked_t > dur) clicked_t = dur;
                     if (cli->script->loaded) script_seek(cli->script, cli->rack, clicked_t);
@@ -2930,12 +3030,12 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 }
             }
 
-            /* Piano Roll zoom controls (y=506..756) */
-            if (pt_in(mx, my, 856, 510, 26, 18)) {
+            /* Piano Roll zoom controls */
+            if (pt_in(mx, my, L.create_roll.x + L.create_roll.w - 168, L.create_roll.y + 4, 26, 18)) {
                 if (gui->score_window_sec > 2.0) gui->score_window_sec *= 0.5;
                 return true;
             }
-            if (pt_in(mx, my, 988, 510, 26, 18)) {
+            if (pt_in(mx, my, L.create_roll.x + L.create_roll.w - 36, L.create_roll.y + 4, 26, 18)) {
                 if (gui->score_window_sec < 64.0) gui->score_window_sec *= 2.0;
                 return true;
             }
@@ -3231,15 +3331,18 @@ static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, int px, in
              gui->score_count, gui->score_voices, win);
     draw_text(r, px + 8, py + 8, hdr, C_GREEN, 1);
 
-    /* Zoom controls in header */
+    /* Zoom controls in header (right-aligned to pw) */
     int hy = py + 4;
-    fill_rect(r, 856, hy, 26, 18, C_ACCENT); draw_rect(r, 856, hy, 26, 18, C_BORDER);
-    draw_text(r, 865, hy + 5, "-", C_TEXT, 1);
+    int zx_m = px + pw - 168;
+    int zx_lbl = px + pw - 132;
+    int zx_p = px + pw - 36;
+    fill_rect(r, zx_m, hy, 26, 18, C_ACCENT); draw_rect(r, zx_m, hy, 26, 18, C_BORDER);
+    draw_text(r, zx_m + 9, hy + 5, "-", C_TEXT, 1);
     char zbuf[20];
     snprintf(zbuf, sizeof(zbuf), "ZOOM %2.0fs", win);
-    draw_text(r, 892, hy + 5, zbuf, C_AMBER, 1);
-    fill_rect(r, 988, hy, 26, 18, C_ACCENT); draw_rect(r, 988, hy, 26, 18, C_BORDER);
-    draw_text(r, 997, hy + 5, "+", C_TEXT, 1);
+    draw_text(r, zx_lbl, hy + 5, zbuf, C_AMBER, 1);
+    fill_rect(r, zx_p, hy, 26, 18, C_ACCENT); draw_rect(r, zx_p, hy, 26, 18, C_BORDER);
+    draw_text(r, zx_p + 9, hy + 5, "+", C_TEXT, 1);
 
     const int ax = px + 6, ay = py + 26, aw = pw - 12, ah = ph - 32;
     fill_rect(r, ax, ay, aw, ah, C_BG);
@@ -3594,6 +3697,9 @@ void gui_render(GuiState *gui, CliContext *cli) {
              (cli->script->filename[0] ? cli->script->filename : "(Live / No Document)"));
     SDL_UnlockMutex(cli->lock);
 
+    SDL_GetWindowSize(gui->window, &gui->win_w, &gui->win_h);
+    GuiLayout L = gui_compute_layout(gui->win_w, gui->win_h);
+
     SDL_Renderer *r = gui->renderer;
     set_col(r, C_BG);
     SDL_RenderClear(r);
@@ -3603,36 +3709,35 @@ void gui_render(GuiState *gui, CliContext *cli) {
     int total_v = rack_total_voices(&snap);
 
     /* 1. Top Header Bar */
-    fill_rect(r, 0, 0, WIN_W, 38, C_PANEL);
-    draw_rect(r, 0, 38, WIN_W, 1, C_BORDER);
+    fill_rect(r, L.top_bar.x, L.top_bar.y, L.top_bar.w, L.top_bar.h, C_PANEL);
+    draw_rect(r, 0, L.top_bar.h, L.w, 1, C_BORDER);
     draw_text(r, 16, 12, "RETRO SOUND LAB", C_CYAN, 1);
 
     /* 1. Load... button */
-    fill_rect(r, 156, 8, 76, 24, C_ACCENT);
-    draw_rect(r, 156, 8, 76, 24, C_BORDER);
-    draw_text(r, 166, 16, "LOAD...", C_TEXT, 1);
+    fill_rect(r, L.btn_load.x, L.btn_load.y, L.btn_load.w, L.btn_load.h, C_ACCENT);
+    draw_rect(r, L.btn_load.x, L.btn_load.y, L.btn_load.w, L.btn_load.h, C_BORDER);
+    draw_text(r, L.btn_load.x + 10, L.btn_load.y + 8, "LOAD...", C_TEXT, 1);
 
     /* 2. Save... button */
-    fill_rect(r, 238, 8, 76, 24, C_ACCENT);
-    draw_rect(r, 238, 8, 76, 24, C_BORDER);
-    draw_text(r, 248, 16, "SAVE...", C_TEXT, 1);
+    fill_rect(r, L.btn_save.x, L.btn_save.y, L.btn_save.w, L.btn_save.h, C_ACCENT);
+    draw_rect(r, L.btn_save.x, L.btn_save.y, L.btn_save.w, L.btn_save.h, C_BORDER);
+    draw_text(r, L.btn_save.x + 10, L.btn_save.y + 8, "SAVE...", C_TEXT, 1);
 
     /* 3. Play / Pause button */
-    fill_rect(r, 320, 8, 76, 24, doc_running ? (Color){120, 35, 95, 255} : (Color){24, 95, 55, 255});
-    draw_rect(r, 320, 8, 76, 24, doc_running ? C_MAGENTA : C_GREEN);
-    draw_text(r, 334, 16, doc_running ? "PAUSE" : "PLAY", C_TEXT, 1);
+    fill_rect(r, L.btn_play.x, L.btn_play.y, L.btn_play.w, L.btn_play.h, doc_running ? (Color){120, 35, 95, 255} : (Color){24, 95, 55, 255});
+    draw_rect(r, L.btn_play.x, L.btn_play.y, L.btn_play.w, L.btn_play.h, doc_running ? C_MAGENTA : C_GREEN);
+    draw_text(r, L.btn_play.x + 14, L.btn_play.y + 8, doc_running ? "PAUSE" : "PLAY", C_TEXT, 1);
 
     /* 4. Mode Switcher: PLAYER / RACK / ANALYSIS / CONSOLE / CREATE */
     const char *mnames[5] = {"PLAYER", "RACK", "ANALYSIS", "CONSOLE", "CREATE"};
     const GuiMode mvals[5] = {GUI_MODE_VISUAL, GUI_MODE_RACK, GUI_MODE_ANALYSIS, GUI_MODE_CONSOLE, GUI_MODE_CREATE};
-    const int mx_pos[5] = {412, 494, 572, 664, 754};
-    const int mw_val[5] = {76, 72, 86, 82, 74};
     for (int m = 0; m < 5; m++) {
         bool act = (gui->mode == mvals[m]);
         Color mc = (m == 0) ? C_MAGENTA : ((m == 1) ? C_GREEN : ((m == 2) ? C_AMBER : ((m == 3) ? C_CYAN : C_GREEN)));
-        fill_rect(r, mx_pos[m], 8, mw_val[m], 24, act ? (Color){36, 62, 102, 255} : C_BG);
-        draw_rect(r, mx_pos[m], 8, mw_val[m], 24, act ? mc : C_BORDER);
-        int tx = mx_pos[m] + (mw_val[m] - (int)strlen(mnames[m]) * 8) / 2;
+        UiRect mb = L.mode_btns[m];
+        fill_rect(r, mb.x, mb.y, mb.w, mb.h, act ? (Color){36, 62, 102, 255} : C_BG);
+        draw_rect(r, mb.x, mb.y, mb.w, mb.h, act ? mc : C_BORDER);
+        int tx = mb.x + (mb.w - (int)strlen(mnames[m]) * 8) / 2;
         draw_text(r, tx, 15, mnames[m], act ? mc : C_DIM, 1);
         if (act) {
             fill_rect(r, tx, 25, (int)strlen(mnames[m]) * 8, 2, mc);
@@ -3642,25 +3747,27 @@ void gui_render(GuiState *gui, CliContext *cli) {
     /* Volume */
     char vbuf[24];
     snprintf(vbuf, sizeof(vbuf), "VOL:%2d", vol);
-    draw_text(r, 892, 16, vbuf, C_TEXT, 1);
-    fill_rect(r, 960, 8, 24, 24, C_ACCENT); draw_rect(r, 960, 8, 24, 24, C_BORDER);
-    draw_text(r, 968, 16, "-", C_TEXT, 1);
-    fill_rect(r, 992, 8, 24, 24, C_ACCENT); draw_rect(r, 992, 8, 24, 24, C_BORDER);
-    draw_text(r, 1000, 16, "+", C_TEXT, 1);
+    draw_text(r, L.vol_lbl.x, L.vol_lbl.y, vbuf, C_TEXT, 1);
+    fill_rect(r, L.btn_vol_minus.x, L.btn_vol_minus.y, L.btn_vol_minus.w, L.btn_vol_minus.h, C_ACCENT);
+    draw_rect(r, L.btn_vol_minus.x, L.btn_vol_minus.y, L.btn_vol_minus.w, L.btn_vol_minus.h, C_BORDER);
+    draw_text(r, L.btn_vol_minus.x + 8, L.btn_vol_minus.y + 8, "-", C_TEXT, 1);
+    fill_rect(r, L.btn_vol_plus.x, L.btn_vol_plus.y, L.btn_vol_plus.w, L.btn_vol_plus.h, C_ACCENT);
+    draw_rect(r, L.btn_vol_plus.x, L.btn_vol_plus.y, L.btn_vol_plus.w, L.btn_vol_plus.h, C_BORDER);
+    draw_text(r, L.btn_vol_plus.x + 8, L.btn_vol_plus.y + 8, "+", C_TEXT, 1);
 
-    /* 1b. Document & Time Scrubber Bar (y=42..68) */
-    fill_rect(r, 16, 42, 1008, 26, C_PANEL);
-    draw_rect(r, 16, 42, 1008, 26, C_BORDER);
+    /* 1b. Document & Time Scrubber Bar */
+    fill_rect(r, L.scrub_bar.x, L.scrub_bar.y, L.scrub_bar.w, L.scrub_bar.h, C_PANEL);
+    draw_rect(r, L.scrub_bar.x, L.scrub_bar.y, L.scrub_bar.w, L.scrub_bar.h, C_BORDER);
     char dbuf[48];
     if (doc_loaded) {
         snprintf(dbuf, sizeof(dbuf), "DOC: %.26s (%d)", doc_name, doc_blocks);
     } else {
         snprintf(dbuf, sizeof(dbuf), "DOC: (Live / No Document)");
     }
-    draw_text(r, 24, 51, dbuf, doc_loaded ? C_TEXT : C_DIM, 1);
+    draw_text(r, L.scrub_bar.x + 8, L.scrub_bar.y + 9, dbuf, doc_loaded ? C_TEXT : C_DIM, 1);
 
-    /* Scrubber track (x=370..850, y=49..61) */
-    const int scx = 370, scy = 49, scw = 480, sch = 12;
+    /* Scrubber track */
+    const int scx = L.scrub_track.x, scy = L.scrub_track.y, scw = L.scrub_track.w, sch = L.scrub_track.h;
     fill_rect(r, scx, scy, scw, sch, C_BG);
     draw_rect(r, scx, scy, scw, sch, C_BORDER);
     if (doc_loaded && doc_total > 0.0) {
@@ -3682,33 +3789,37 @@ void gui_render(GuiState *gui, CliContext *cli) {
     } else {
         snprintf(tbuf, sizeof(tbuf), "--:--.- / --:--.-");
     }
-    draw_text(r, 864, 51, tbuf, doc_loaded ? C_AMBER : C_DIM, 1);
+    draw_text(r, L.time_lbl.x, L.time_lbl.y, tbuf, doc_loaded ? C_AMBER : C_DIM, 1);
 
     if (gui->mode == GUI_MODE_VISUAL) {
         /* Visual Player: Half-width Oscilloscope + Mini Note Boxes + Full-width Spectrum + Score Timeline */
-        gui->hover_voice = gui_find_hovered_score_voice(gui, 16, 354, 1008, 412, doc_elapsed);
-        gui_draw_oscilloscope(r, 16, 76, 488, 142, &snap, stereo);
-        gui_draw_visual_voices(r, 520, 76, 504, 142, &snap, total_v, gui->hover_voice);
-        gui_draw_spectrum(r, gui, 16, 226, 1008, 120, &snap);
-        gui_draw_score_view(r, gui, 16, 354, 1008, 412, doc_elapsed, doc_total);
+        gui->hover_voice = gui_find_hovered_score_voice(gui, L.vis_score.x, L.vis_score.y, L.vis_score.w, L.vis_score.h, doc_elapsed);
+        gui_draw_oscilloscope(r, L.top_left.x, L.top_left.y, L.top_left.w, L.top_left.h, &snap, stereo);
+        gui_draw_visual_voices(r, L.top_right.x, L.top_right.y, L.top_right.w, L.top_right.h, &snap, total_v, gui->hover_voice);
+        gui_draw_spectrum(r, gui, L.vis_spec.x, L.vis_spec.y, L.vis_spec.w, L.vis_spec.h, &snap);
+        gui_draw_score_view(r, gui, L.vis_score.x, L.vis_score.y, L.vis_score.w, L.vis_score.h, doc_elapsed, doc_total);
     } else if (gui->mode == GUI_MODE_CONSOLE) {
-        /* Dedicated Full-Screen CMD Console (y=76..766) */
-        fill_rect(r, 16, 76, 1008, 690, C_PANEL);
-        draw_rect(r, 16, 76, 1008, 690, gui->cmd_focused ? C_CYAN : C_BORDER);
-        draw_text(r, 24, 86, "CMD CONSOLE  [Type commands or inline RSLAB Script statements, press Enter]", C_CYAN, 1);
+        /* Dedicated Full-Screen CMD Console */
+        fill_rect(r, L.workspace.x, L.workspace.y, L.workspace.w, L.workspace.h, C_PANEL);
+        draw_rect(r, L.workspace.x, L.workspace.y, L.workspace.w, L.workspace.h, gui->cmd_focused ? C_CYAN : C_BORDER);
+        draw_text(r, L.workspace.x + 8, L.workspace.y + 10, "CMD CONSOLE  [Type commands or inline RSLAB Script statements, press Enter]", C_CYAN, 1);
 
-        fill_rect(r, 22, 106, 996, 616, C_BG);
-        draw_rect(r, 22, 106, 996, 616, C_BORDER);
-        for (int i = 0; i < gui->cmd_log_count && i < 32; i++) {
+        fill_rect(r, L.console_log.x, L.console_log.y, L.console_log.w, L.console_log.h, C_BG);
+        draw_rect(r, L.console_log.x, L.console_log.y, L.console_log.w, L.console_log.h, C_BORDER);
+        int max_rows = L.console_log.h / 18;
+        if (max_rows < 1) max_rows = 1;
+        if (max_rows > 32) max_rows = 32;
+        int start_i = gui->cmd_log_count > max_rows ? gui->cmd_log_count - max_rows : 0;
+        for (int i = start_i; i < gui->cmd_log_count; i++) {
             Color lc = (gui->cmd_log[i][0] == '>') ? C_CYAN : C_TEXT;
-            draw_text(r, 30, 114 + i * 18, gui->cmd_log[i], lc, 1);
+            draw_text(r, L.console_log.x + 8, L.console_log.y + 8 + (i - start_i) * 18, gui->cmd_log[i], lc, 1);
         }
 
-        fill_rect(r, 22, 732, 996, 26, C_BG);
-        draw_rect(r, 22, 732, 996, 26, gui->cmd_focused ? C_CYAN : C_BORDER);
+        fill_rect(r, L.console_input.x, L.console_input.y, L.console_input.w, L.console_input.h, C_BG);
+        draw_rect(r, L.console_input.x, L.console_input.y, L.console_input.w, L.console_input.h, gui->cmd_focused ? C_CYAN : C_BORDER);
         char cmd_disp[220];
         snprintf(cmd_disp, sizeof(cmd_disp), "CMD> %s%s", gui->cmd_input, gui->cmd_focused ? "_" : "");
-        draw_text(r, 30, 741, cmd_disp, gui->cmd_focused ? C_TEXT : C_DIM, 1);
+        draw_text(r, L.console_input.x + 8, L.console_input.y + 9, cmd_disp, gui->cmd_focused ? C_TEXT : C_DIM, 1);
     } else if (gui->mode == GUI_MODE_RACK) {
         int view_chip = gui->live_chip;
         if (view_chip < 0) view_chip = 0;
@@ -4096,36 +4207,36 @@ void gui_render(GuiState *gui, CliContext *cli) {
 
     if (gui->mode == GUI_MODE_ANALYSIS) {
         if (gui->analysis_view == 2) {
-            gui_draw_score_view(r, gui, 16, 228, 1008, 408, doc_elapsed, doc_total);
+            gui_draw_score_view(r, gui, L.ana_body.x, L.ana_body.y, L.ana_body.w, L.ana_body.h, doc_elapsed, doc_total);
         } else {
-        /* Full-width Tabbed Code Viewer (y=228..636) */
-        const int ph = 408, row_h = 14, vis_rows = (ph - 32) / row_h;
+        /* Full-width Tabbed Code Viewer */
+        const int ph = L.ana_body.h, row_h = 14, vis_rows = (ph - 32) / row_h;
         bool show_scr = (gui->analysis_view == 0);
         const DisasmListing *lst = show_scr ? &gui->scr_listing : &gui->dis_listing;
         int cur_scr = show_scr ? gui->scr_scroll : gui->dis_scroll;
         Color ac = show_scr ? C_CYAN : C_AMBER;
 
-        fill_rect(r, 16, 228, 1008, ph, C_PANEL);
-        draw_rect(r, 16, 228, 1008, ph, ac);
+        fill_rect(r, L.ana_body.x, L.ana_body.y, L.ana_body.w, ph, C_PANEL);
+        draw_rect(r, L.ana_body.x, L.ana_body.y, L.ana_body.w, ph, ac);
         char hdr[96];
         snprintf(hdr, sizeof(hdr), "%s  [%d/%d]  (Scroll: Mouse Wheel)",
                  show_scr ? "RSLAB SCRIPT (.rslab)" : "6502 DISASSEMBLY (2-PASS PROFILED)",
                  lst->count > 0 ? cur_scr + 1 : 0, lst->count);
-        draw_text(r, 24, 236, hdr, ac, 1);
+        draw_text(r, L.ana_body.x + 8, L.ana_body.y + 8, hdr, ac, 1);
         if (show_scr) {
-            fill_rect(r, 956, 232, 60, 18, C_ACCENT);
-            draw_rect(r, 956, 232, 60, 18, C_CYAN);
-            draw_text(r, 970, 237, "EDIT", C_TEXT, 1);
+            fill_rect(r, L.ana_edit.x, L.ana_edit.y, L.ana_edit.w, L.ana_edit.h, C_ACCENT);
+            draw_rect(r, L.ana_edit.x, L.ana_edit.y, L.ana_edit.w, L.ana_edit.h, C_CYAN);
+            draw_text(r, L.ana_edit.x + 14, L.ana_edit.y + 5, "EDIT", C_TEXT, 1);
         }
-        fill_rect(r, 22, 254, 996, ph - 32, C_BG);
+        fill_rect(r, L.ana_body.x + 6, L.ana_body.y + 26, L.ana_body.w - 12, ph - 32, C_BG);
         for (int row = 0; row < vis_rows; row++) {
             int idx = cur_scr + row;
             if (idx >= lst->count) break;
             if (show_scr && idx == gui->scr_selected_line) {
-                fill_rect(r, 24, 256 + row * row_h, 992, row_h, (Color){38, 56, 92, 255});
+                fill_rect(r, L.ana_body.x + 8, L.ana_body.y + 28 + row * row_h, L.ana_body.w - 16, row_h, (Color){38, 56, 92, 255});
             }
             const char *ln = lst->lines[idx];
-            if (ln && ln[0]) gui_draw_code_line(r, 28, 258 + row * row_h, ln, show_scr);
+            if (ln && ln[0]) gui_draw_code_line(r, L.ana_body.x + 12, L.ana_body.y + 30 + row * row_h, ln, show_scr);
         }
         }
     } else {
@@ -4184,9 +4295,9 @@ void gui_render(GuiState *gui, CliContext *cli) {
 
     /* 5 & 6: MIDI Jam Recorder + 16-Step Sequencer (CREATE) */
     if (gui->mode == GUI_MODE_CREATE) {
-        /* 5a. MIDI Jam Recorder (y=398..496) */
-        fill_rect(r, 16, 398, 1008, 98, C_PANEL);
-        draw_rect(r, 16, 398, 1008, 98, gui->jam_state != JAM_IDLE ? C_MAGENTA : C_BORDER);
+        /* 5a. MIDI Jam Recorder */
+        fill_rect(r, L.create_jam.x, L.create_jam.y, L.create_jam.w, L.create_jam.h, C_PANEL);
+        draw_rect(r, L.create_jam.x, L.create_jam.y, L.create_jam.w, L.create_jam.h, gui->jam_state != JAM_IDLE ? C_MAGENTA : C_BORDER);
         draw_text(r, 24, 408, "MIDI JAM RECORDER", C_GREEN, 1);
 
         char mid_lbl[80];
@@ -4275,14 +4386,14 @@ void gui_render(GuiState *gui, CliContext *cli) {
             }
         }
 
-        /* 5b. Piano Roll Display (y=506..756) */
-        gui_draw_score_view(r, gui, 16, 506, 1008, 250, doc_elapsed, doc_total);
+        /* 5b. Piano Roll Display */
+        gui_draw_score_view(r, gui, L.create_roll.x, L.create_roll.y, L.create_roll.w, L.create_roll.h, doc_elapsed, doc_total);
     }
     } /* end !ANALYSIS */
 
     } /* end !VISUAL/!CONSOLE */
 
-    draw_text(r, 16, 774, gui->status_msg, C_AMBER, 1);
+    draw_text(r, 16, L.status_y, gui->status_msg, C_AMBER, 1);
 
     /* 9. Modal File Load Dialog (*.rslab, *.sid) */
     if (gui->load_dialog_open) {
