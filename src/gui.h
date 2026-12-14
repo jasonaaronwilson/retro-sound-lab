@@ -145,7 +145,9 @@ typedef struct {
     struct ScoreNote *score_notes;
     int           score_count;
     int           score_voices;
+    double        score_bpm;
     double        score_window_sec;
+    bool          score_sheet_mode;
     int           hover_voice;
 
     /* RSlab time-point register inspector (Analysis -> RslabScript) */

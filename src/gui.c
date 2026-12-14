@@ -848,6 +848,7 @@ static void gui_build_score_notes(GuiState *gui, CliContext *cli) {
 
     gui->score_notes = notes;
     gui->score_count = count;
+    gui->score_bpm = (sim_sc->bpm > 20.0) ? sim_sc->bpm : 120.0;
 
     script_free_clone(sim_sc);
     free(sim_sc);
@@ -2819,6 +2820,21 @@ static void gui_render_instr_tab(SDL_Renderer *r, GuiState *gui, const GuiLayout
     }
 }
 
+static bool gui_handle_score_hdr_click(GuiState *gui, int px, int py, int pw, int mx, int my) {
+    int hy = py + 4;
+    if (pt_in(mx, my, px + pw - 278, hy, 46, 18)) { gui->score_sheet_mode = false; return true; }
+    if (pt_in(mx, my, px + pw - 228, hy, 52, 18)) { gui->score_sheet_mode = true; return true; }
+    if (pt_in(mx, my, px + pw - 168, hy, 26, 18)) {
+        if (gui->score_window_sec > 2.0) gui->score_window_sec *= 0.5;
+        return true;
+    }
+    if (pt_in(mx, my, px + pw - 36, hy, 26, 18)) {
+        if (gui->score_window_sec < 64.0) gui->score_window_sec *= 2.0;
+        return true;
+    }
+    return false;
+}
+
 bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
     if (ev->type == SDL_QUIT ||
         (ev->type == SDL_WINDOWEVENT && ev->window.event == SDL_WINDOWEVENT_CLOSE)) {
@@ -3578,12 +3594,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 }
                 return true;
             }
-            if (pt_in(mx, my, L.vis_score.x + L.vis_score.w - 168, L.vis_score.y + 4, 26, 18)) {
-                if (gui->score_window_sec > 2.0) gui->score_window_sec *= 0.5;
-                return true;
-            }
-            if (pt_in(mx, my, L.vis_score.x + L.vis_score.w - 36, L.vis_score.y + 4, 26, 18)) {
-                if (gui->score_window_sec < 64.0) gui->score_window_sec *= 2.0;
+            if (gui_handle_score_hdr_click(gui, L.vis_score.x, L.vis_score.y, L.vis_score.w, mx, my)) {
                 return true;
             }
             UiRect roll = ui_rect(L.vis_score.x + 58, L.vis_score.y + 26, L.vis_score.w - 64, L.vis_score.h - 32);
@@ -3828,16 +3839,11 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                     return true;
                 }
             } else if (gui->analysis_view == 2) {
-                /* Score view header controls: Zoom -/+ */
-                if (pt_in(mx, my, L.ana_body.x + L.ana_body.w - 168, L.ana_body.y + 4, 26, 18)) {
-                    if (gui->score_window_sec > 2.0) gui->score_window_sec *= 0.5;
+                /* Score view header controls: ROLL/SHEET & Zoom -/+ */
+                if (gui_handle_score_hdr_click(gui, L.ana_body.x, L.ana_body.y, L.ana_body.w, mx, my)) {
                     return true;
                 }
-                if (pt_in(mx, my, L.ana_body.x + L.ana_body.w - 36, L.ana_body.y + 4, 26, 18)) {
-                    if (gui->score_window_sec < 64.0) gui->score_window_sec *= 2.0;
-                    return true;
-                }
-                /* Click in Piano-Roll score area -> seek to time */
+                /* Click in Piano-Roll / Sheet area -> seek to time */
                 UiRect roll = ui_rect(L.ana_body.x + 58, L.ana_body.y + 26, L.ana_body.w - 64, L.ana_body.h - 32);
                 if (ui_in(mx, my, roll)) {
                     SDL_LockMutex(cli->lock);
@@ -4015,13 +4021,8 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 return true;
             }
 
-            /* Piano Roll zoom controls */
-            if (pt_in(mx, my, L.create_roll.x + L.create_roll.w - 168, L.create_roll.y + 4, 26, 18)) {
-                if (gui->score_window_sec > 2.0) gui->score_window_sec *= 0.5;
-                return true;
-            }
-            if (pt_in(mx, my, L.create_roll.x + L.create_roll.w - 36, L.create_roll.y + 4, 26, 18)) {
-                if (gui->score_window_sec < 64.0) gui->score_window_sec *= 2.0;
+            /* Score / Sheet header controls */
+            if (gui_handle_score_hdr_click(gui, L.create_roll.x, L.create_roll.y, L.create_roll.w, mx, my)) {
                 return true;
             }
             return true;
@@ -4374,18 +4375,328 @@ static void gui_draw_spectrum(SDL_Renderer *r, GuiState *gui, int sxp, int sy, i
     }
 }
 
+typedef enum {
+    RHYTHM_WHOLE = 0,
+    RHYTHM_HALF,
+    RHYTHM_QUARTER,
+    RHYTHM_EIGHTH,
+    RHYTHM_SIXTEENTH
+} RhythmKind;
+
+static void score_midi_to_diatonic(int midi, int *out_step, int *out_acc) {
+    /* Pitch class -> diatonic step (0=C..6=B) and accidental (-1=flat, 0=nat, +1=sharp) */
+    static const int pc_step[12] = {0, 0, 1, 2, 2, 3, 3, 4, 4, 5, 6, 6};
+    static const int pc_acc[12]  = {0, 1, 0,-1, 0, 0, 1, 0, 1, 0,-1, 0};
+    if (midi < 0) midi = 0;
+    if (midi > 127) midi = 127;
+    int oct = (midi / 12) - 1; /* C4 = MIDI 60 -> oct 4 -> step 28 */
+    int pc  = midi % 12;
+    *out_step = (oct * 7) + pc_step[pc];
+    *out_acc  = pc_acc[pc];
+}
+
+static void score_quantize_rhythm(double dur_beats, RhythmKind *out_kind, bool *out_dotted) {
+    /* Allow slight staccato/breath gap (~12%) typical of gated .rslab notes */
+    double b = dur_beats * 1.12;
+    *out_dotted = false;
+    if (b >= 3.5)       { *out_kind = RHYTHM_WHOLE; }
+    else if (b >= 2.5)  { *out_kind = RHYTHM_HALF; *out_dotted = true; }
+    else if (b >= 1.75) { *out_kind = RHYTHM_HALF; }
+    else if (b >= 1.25) { *out_kind = RHYTHM_QUARTER; *out_dotted = true; }
+    else if (b >= 0.85) { *out_kind = RHYTHM_QUARTER; }
+    else if (b >= 0.62) { *out_kind = RHYTHM_EIGHTH; *out_dotted = true; }
+    else if (b >= 0.37) { *out_kind = RHYTHM_EIGHTH; }
+    else                { *out_kind = RHYTHM_SIXTEENTH; }
+}
+
+static void gui_draw_oval(SDL_Renderer *r, int cx, int cy, int rx, int ry, bool filled, Color col) {
+    set_col(r, col);
+    if (filled) {
+        for (int dy = -ry; dy <= ry; dy++) {
+            float yf = (float)dy / (float)(ry > 0 ? ry : 1);
+            int dx = (int)(rx * sqrtf(fmaxf(0.0f, 1.0f - yf * yf)));
+            SDL_RenderDrawLine(r, cx - dx, cy + dy, cx + dx, cy + dy);
+        }
+    } else {
+        int px0 = cx + rx, py0 = cy;
+        for (int a = 1; a <= 16; a++) {
+            double ang = (double)a * (2.0 * M_PI / 16.0);
+            int px1 = cx + (int)round(cos(ang) * rx);
+            int py1 = cy + (int)round(sin(ang) * ry);
+            SDL_RenderDrawLine(r, px0, py0, px1, py1);
+            SDL_RenderDrawLine(r, px0, py0 + 1, px1, py1 + 1);
+            px0 = px1; py0 = py1;
+        }
+    }
+}
+
+static void gui_draw_accidental(SDL_Renderer *r, int x, int cy, int acc, int step_px, Color col) {
+    set_col(r, col);
+    int h = step_px + 2;
+    if (h < 4) h = 4;
+    if (acc > 0) {
+        /* Sharp '#' */
+        SDL_RenderDrawLine(r, x - 2, cy - h, x - 2, cy + h);
+        SDL_RenderDrawLine(r, x + 2, cy - h - 1, x + 2, cy + h - 1);
+        SDL_RenderDrawLine(r, x - 5, cy - 2, x + 5, cy - 3);
+        SDL_RenderDrawLine(r, x - 5, cy + 2, x + 5, cy + 1);
+    } else if (acc < 0) {
+        /* Flat 'b' */
+        SDL_RenderDrawLine(r, x - 2, cy - h - 3, x - 2, cy + 3);
+        SDL_RenderDrawLine(r, x - 2, cy - 1, x + 2, cy - 1);
+        SDL_RenderDrawLine(r, x + 2, cy - 1, x + 3, cy + 1);
+        SDL_RenderDrawLine(r, x + 3, cy + 1, x - 2, cy + 3);
+    }
+}
+
+static void gui_draw_clefs_and_sig(SDL_Renderer *r, int ax, int y_f5, int y_g2, int step_px, Color ink) {
+    int cx = ax + 20;
+    set_col(r, ink);
+    /* Left grand staff brace / double barline */
+    SDL_RenderDrawLine(r, ax + 6, y_f5, ax + 6, y_g2);
+    SDL_RenderDrawLine(r, ax + 8, y_f5, ax + 8, y_g2);
+
+    /* Treble Clef (centered on G4 = y_f5 + 6 * step_px) */
+    int yg4 = y_f5 + 6 * step_px;
+    int ls = step_px * 2;
+    SDL_RenderDrawLine(r, cx, y_f5 - step_px, cx, y_f5 + 9 * step_px);
+    SDL_RenderDrawLine(r, cx, y_f5 - step_px, cx + 5, y_f5 + step_px);
+    SDL_RenderDrawLine(r, cx + 5, y_f5 + step_px, cx - 5, yg4 - 2);
+    SDL_RenderDrawLine(r, cx - 5, yg4 - 2, cx - 5, yg4 + ls);
+    SDL_RenderDrawLine(r, cx - 5, yg4 + ls, cx + 5, yg4 + ls);
+    SDL_RenderDrawLine(r, cx + 5, yg4 + ls, cx + 5, yg4 - 1);
+    SDL_RenderDrawLine(r, cx + 5, yg4 - 1, cx, yg4 - 1);
+
+    /* Bass Clef (centered on F3 = y_g2 - 6 * step_px) */
+    int yf3 = y_g2 - 6 * step_px;
+    SDL_RenderDrawLine(r, cx - 4, yf3 - step_px, cx + 3, yf3 - ls);
+    SDL_RenderDrawLine(r, cx + 3, yf3 - ls, cx + 5, yf3);
+    SDL_RenderDrawLine(r, cx + 5, yf3, cx - 4, yf3 + 3 * step_px);
+    fill_rect(r, cx - 5, yf3 - 2, 4, 4, ink);
+    fill_rect(r, cx + 8, yf3 - step_px - 1, 3, 3, ink);
+    fill_rect(r, cx + 8, yf3 + step_px - 1, 3, 3, ink);
+
+    /* 4/4 Time Signature on both staves */
+    int tx = ax + 38;
+    draw_text(r, tx, y_f5 + step_px, "4", ink, 1);
+    draw_text(r, tx, y_f5 + 5 * step_px, "4", ink, 1);
+    draw_text(r, tx, yf3 - 2 * step_px, "4", ink, 1);
+    draw_text(r, tx, yf3 + 2 * step_px, "4", ink, 1);
+}
+
+static int sheet_step_to_y(int step, bool treble, int mid_c_y, int step_px) {
+    /* Treble shifts up by 1.5*step_px and Bass shifts down by 1.5*step_px for clean C4 gap */
+    int c4_gap = (step_px * 3) / 2;
+    if (treble) return mid_c_y - c4_gap - (step - 28) * step_px;
+    return mid_c_y + c4_gap + (28 - step) * step_px;
+}
+
+static void gui_draw_sheet_view(SDL_Renderer *r, const GuiState *gui, int ax, int ay, int aw, int ah,
+                                double cur_t, double total_t, double win) {
+    const Color C_PAPER  = {242, 238, 224, 255};
+    const Color C_INK    = { 24,  28,  42, 255};
+    const Color C_STAFF  = {120, 122, 132, 255};
+    const Color C_SUBBAR = {205, 200, 184, 255};
+
+    fill_rect(r, ax, ay, aw, ah, C_PAPER);
+
+    int step_px = ah / 30;
+    if (step_px < 3) step_px = 3;
+    if (step_px > 7) step_px = 7;
+
+    int mid_c_y = ay + ah / 2;
+    int y_f5 = sheet_step_to_y(38, true,  mid_c_y, step_px);
+    int y_g2 = sheet_step_to_y(18, false, mid_c_y, step_px);
+
+    const int clef_w = 56;
+    const int gx = ax + clef_w;
+    const int gw = aw - clef_w - 8;
+    if (gw < 24) return;
+
+    /* Draw Treble (30,32,34,36,38) & Bass (18,20,22,24,26) 5-line staves */
+    set_col(r, C_STAFF);
+    for (int st = 30; st <= 38; st += 2) {
+        int y = sheet_step_to_y(st, true, mid_c_y, step_px);
+        SDL_RenderDrawLine(r, ax + 6, y, ax + aw - 8, y);
+    }
+    for (int st = 18; st <= 26; st += 2) {
+        int y = sheet_step_to_y(st, false, mid_c_y, step_px);
+        SDL_RenderDrawLine(r, ax + 6, y, ax + aw - 8, y);
+    }
+    gui_draw_clefs_and_sig(r, ax, y_f5, y_g2, step_px, C_INK);
+
+    double bpm = gui->score_bpm > 20.0 ? gui->score_bpm : 120.0;
+    double beat_sec = 60.0 / bpm;
+    double t0 = cur_t - win * 0.25;
+    double t1 = t0 + win;
+
+    /* Measure barlines & beat grid */
+    int b0 = (int)floor(t0 / beat_sec);
+    int b1 = (int)ceil(t1 / beat_sec);
+    for (int b = b0; b <= b1; b++) {
+        if (b < 0) continue;
+        double bt_sec = (double)b * beat_sec;
+        if (total_t > 0.0 && bt_sec > total_t + 0.01) continue;
+        int x = gx + (int)((bt_sec - t0) / win * gw);
+        if (x < gx || x >= gx + gw) continue;
+
+        if ((b % 4) == 0) {
+            set_col(r, C_INK);
+            SDL_RenderDrawLine(r, x, y_f5, x, y_g2);
+            char mlbl[12];
+            snprintf(mlbl, sizeof(mlbl), "m%d", (b / 4) + 1);
+            draw_text(r, x + 3, y_f5 - 12, mlbl, C_INK, 1);
+
+            /* Empty measure rest symbol if no notes overlap this measure */
+            double m_end = bt_sec + 4.0 * beat_sec;
+            bool has_note = false;
+            for (int i = 0; i < gui->score_count; i++) {
+                if (gui->score_notes[i].end_sec > bt_sec && gui->score_notes[i].start_sec < m_end) {
+                    has_note = true;
+                    break;
+                }
+            }
+            if (!has_note) {
+                int rx = gx + (int)(((bt_sec + 2.0 * beat_sec) - t0) / win * gw);
+                if (rx > gx + 4 && rx < gx + gw - 8) {
+                    fill_rect(r, rx - 5, sheet_step_to_y(36, true, mid_c_y, step_px), 10, 4, C_INK);
+                }
+            }
+        } else {
+            set_col(r, C_SUBBAR);
+            SDL_RenderDrawLine(r, x, y_f5, x, sheet_step_to_y(30, true, mid_c_y, step_px));
+            SDL_RenderDrawLine(r, x, sheet_step_to_y(26, false, mid_c_y, step_px), x, y_g2);
+        }
+    }
+
+    /* Double barline at song end */
+    if (total_t > 0.0 && total_t >= t0 && total_t <= t1) {
+        int ex = gx + (int)((total_t - t0) / win * gw);
+        if (ex >= gx && ex < gx + gw) {
+            set_col(r, C_INK);
+            SDL_RenderDrawLine(r, ex - 3, y_f5, ex - 3, y_g2);
+            SDL_RenderDrawLine(r, ex,     y_f5, ex,     y_g2);
+            SDL_RenderDrawLine(r, ex + 1, y_f5, ex + 1, y_g2);
+        }
+    }
+
+    /* Render notes with stems, flags, dots, sharps/flats, and ledger lines */
+    int rx_head = step_px + 1;
+    if (rx_head < 4) rx_head = 4;
+    if (rx_head > 6) rx_head = 6;
+    int ry_head = step_px - 1;
+    if (ry_head < 3) ry_head = 3;
+    int stem_h = step_px * 6;
+    if (stem_h < 18) stem_h = 18;
+
+    for (int i = 0; i < gui->score_count; i++) {
+        const ScoreNote *sn = &gui->score_notes[i];
+        if (sn->start_sec < t0 || sn->start_sec > t1) continue;
+
+        int nx = gx + (int)((sn->start_sec - t0) / win * gw);
+        if (nx < gx + 4 || nx >= gx + gw - 4) continue;
+
+        int dstep = 28, acc = 0;
+        score_midi_to_diatonic(sn->midi, &dstep, &acc);
+        bool treble = (sn->midi >= 60);
+        int ny = sheet_step_to_y(dstep, treble, mid_c_y, step_px);
+
+        RhythmKind rk;
+        bool dotted = false;
+        double dur_b = (sn->end_sec - sn->start_sec) / beat_sec;
+        score_quantize_rhythm(dur_b, &rk, &dotted);
+
+        Color ncol = C_INK;
+
+        /* Ledger lines */
+        set_col(r, C_INK);
+        if (treble) {
+            for (int st = 28; st >= dstep; st -= 2) {
+                int ly = sheet_step_to_y(st, true, mid_c_y, step_px);
+                SDL_RenderDrawLine(r, nx - rx_head - 3, ly, nx + rx_head + 3, ly);
+            }
+            for (int st = 40; st <= dstep; st += 2) {
+                int ly = sheet_step_to_y(st, true, mid_c_y, step_px);
+                SDL_RenderDrawLine(r, nx - rx_head - 3, ly, nx + rx_head + 3, ly);
+            }
+        } else {
+            for (int st = 28; st <= dstep; st += 2) {
+                int ly = sheet_step_to_y(st, false, mid_c_y, step_px);
+                SDL_RenderDrawLine(r, nx - rx_head - 3, ly, nx + rx_head + 3, ly);
+            }
+            for (int st = 16; st >= dstep; st -= 2) {
+                int ly = sheet_step_to_y(st, false, mid_c_y, step_px);
+                SDL_RenderDrawLine(r, nx - rx_head - 3, ly, nx + rx_head + 3, ly);
+            }
+        }
+
+        /* Sharp or Flat accidental */
+        if (acc != 0) {
+            gui_draw_accidental(r, nx - rx_head - 7, ny, acc, step_px, ncol);
+        }
+
+        /* Notehead: open (unfilled) for Whole/Half, solid black for Quarter/Eighth/Sixteenth */
+        bool open_head = (rk == RHYTHM_WHOLE || rk == RHYTHM_HALF);
+        gui_draw_oval(r, nx, ny, rx_head, ry_head, !open_head, ncol);
+
+        /* Stem & Flags */
+        if (rk != RHYTHM_WHOLE) {
+            bool stem_up = treble ? (dstep < 34) : (dstep < 22);
+            int sx = stem_up ? (nx + rx_head) : (nx - rx_head);
+            int sy0 = ny;
+            int sy1 = stem_up ? (ny - stem_h) : (ny + stem_h);
+            set_col(r, ncol);
+            SDL_RenderDrawLine(r, sx, sy0, sx, sy1);
+            if (rk == RHYTHM_EIGHTH || rk == RHYTHM_SIXTEENTH) {
+                int dir = stem_up ? 1 : -1;
+                SDL_RenderDrawLine(r, sx, sy1, sx + 6, sy1 + 5 * dir);
+                SDL_RenderDrawLine(r, sx, sy1 + dir, sx + 6, sy1 + 6 * dir);
+                if (rk == RHYTHM_SIXTEENTH) {
+                    SDL_RenderDrawLine(r, sx, sy1 + 5 * dir, sx + 6, sy1 + 10 * dir);
+                    SDL_RenderDrawLine(r, sx, sy1 + 6 * dir, sx + 6, sy1 + 11 * dir);
+                }
+            }
+        }
+
+        /* Augmentation dot */
+        if (dotted) {
+            fill_rect(r, nx + rx_head + 3, ny - 1, 3, 3, ncol);
+        }
+    }
+
+    /* Playhead cursor */
+    int px_play = gx + (int)((cur_t - t0) / win * gw);
+    if (px_play >= gx && px_play <= gx + gw) {
+        set_col(r, (Color){200, 35, 65, 255});
+        SDL_RenderDrawLine(r, px_play, ay + 2, px_play, ay + ah - 2);
+        SDL_RenderDrawLine(r, px_play + 1, ay + 2, px_play + 1, ay + ah - 2);
+    }
+}
+
 static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, int px, int py, int pw, int ph, double cur_t, double total_t) {
     fill_rect(r, px, py, pw, ph, C_PANEL);
     draw_rect(r, px, py, pw, ph, C_GREEN);
 
     double win = gui->score_window_sec > 0.0 ? gui->score_window_sec : 8.0;
     char hdr[128];
-    snprintf(hdr, sizeof(hdr), "SCORE TIMELINE (PIANO ROLL)  [Notes: %d | Voices: %d | Win: %.0fs]",
-             gui->score_count, gui->score_voices, win);
+    snprintf(hdr, sizeof(hdr), "%s  [Notes: %d | Voices: %d | %.0f BPM]",
+             gui->score_sheet_mode ? "SHEET MUSIC (GRAND STAFF 4/4)" : "SCORE TIMELINE (PIANO ROLL)",
+             gui->score_count, gui->score_voices,
+             gui->score_bpm > 20.0 ? gui->score_bpm : 120.0);
     draw_text(r, px + 8, py + 8, hdr, C_GREEN, 1);
 
-    /* Zoom controls in header (right-aligned to pw) */
+    /* Mode toggle [ROLL] [SHEET] + Zoom controls in header */
     int hy = py + 4;
+    int rx_roll = px + pw - 278;
+    int rx_sheet = px + pw - 228;
+    fill_rect(r, rx_roll, hy, 46, 18, !gui->score_sheet_mode ? (Color){36, 62, 102, 255} : C_BG);
+    draw_rect(r, rx_roll, hy, 46, 18, !gui->score_sheet_mode ? C_CYAN : C_BORDER);
+    draw_text(r, rx_roll + 7, hy + 5, "ROLL", !gui->score_sheet_mode ? C_CYAN : C_DIM, 1);
+
+    fill_rect(r, rx_sheet, hy, 52, 18, gui->score_sheet_mode ? (Color){24, 88, 52, 255} : C_BG);
+    draw_rect(r, rx_sheet, hy, 52, 18, gui->score_sheet_mode ? C_GREEN : C_BORDER);
+    draw_text(r, rx_sheet + 6, hy + 5, "SHEET", gui->score_sheet_mode ? C_GREEN : C_DIM, 1);
+
     int zx_m = px + pw - 168;
     int zx_lbl = px + pw - 132;
     int zx_p = px + pw - 36;
@@ -4402,6 +4713,11 @@ static void gui_draw_score_view(SDL_Renderer *r, const GuiState *gui, int px, in
 
     if (gui->score_count <= 0) {
         draw_text(r, ax + 24, ay + 24, "No gated note events captured in current script.", C_DIM, 1);
+        return;
+    }
+
+    if (gui->score_sheet_mode) {
+        gui_draw_sheet_view(r, gui, ax, ay, aw, ah, cur_t, total_t, win);
         return;
     }
 
