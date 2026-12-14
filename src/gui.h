@@ -191,6 +191,7 @@ typedef struct {
     bool          jam_rec_pad_learn;
     int           jam_cur_instr;
     int           jam_arm_track;  /* -1 = auto next free slot, 0..5 = target track */
+    bool          jam_del_note_mode;
     JamTrack      jam_tracks[GUI_MAX_JAM_TRACKS];
 
     /* Instrument Design Tab state */

@@ -2820,6 +2820,9 @@ static void gui_render_instr_tab(SDL_Renderer *r, GuiState *gui, const GuiLayout
     }
 }
 
+static int gui_find_score_note_at(const GuiState *gui, int px, int py, int pw, int ph, double cur_t, int mx, int my);
+static bool gui_delete_jam_note(GuiState *gui, CliContext *cli, int score_idx);
+
 static bool gui_handle_score_hdr_click(GuiState *gui, int px, int py, int pw, int mx, int my) {
     int hy = py + 4;
     if (pt_in(mx, my, px + pw - 278, hy, 46, 18)) { gui->score_sheet_mode = false; return true; }
@@ -3494,6 +3497,17 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
         }
     }
 
+    if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_RIGHT &&
+        gui->mode == GUI_MODE_CREATE && ui_in(ev->button.x, ev->button.y, L.create_roll)) {
+        SDL_LockMutex(cli->lock);
+        double cur_t = cli->script->elapsed_sec;
+        SDL_UnlockMutex(cli->lock);
+        int idx = gui_find_score_note_at(gui, L.create_roll.x, L.create_roll.y, L.create_roll.w, L.create_roll.h,
+                                         cur_t, ev->button.x, ev->button.y);
+        if (idx >= 0) gui_delete_jam_note(gui, cli, idx);
+        return true;
+    }
+
     if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
         int mx = ev->button.x, my = ev->button.y;
 
@@ -3965,6 +3979,14 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 int tx = L.create_tracks.x + 8;
                 int ty = L.create_tracks.y;
                 int tw = L.create_tracks.w - 16;
+                if (pt_in(mx, my, L.create_tracks.x + L.create_tracks.w - 210, ty + 4, 102, 20)) {
+                    gui->jam_del_note_mode = !gui->jam_del_note_mode;
+                    snprintf(gui->status_msg, sizeof(gui->status_msg), "%s",
+                             gui->jam_del_note_mode
+                             ? "Delete Note mode ON: click any note in the Piano Roll or Sheet below to delete it."
+                             : "Delete Note mode OFF (right-click any note still deletes).");
+                    return true;
+                }
                 if (pt_in(mx, my, L.create_tracks.x + L.create_tracks.w - 100, ty + 4, 92, 20)) {
                     for (int t = 0; t < GUI_MAX_JAM_TRACKS; t++) {
                         memset(&gui->jam_tracks[t], 0, sizeof(JamTrack));
@@ -4023,6 +4045,30 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
 
             /* Score / Sheet header controls */
             if (gui_handle_score_hdr_click(gui, L.create_roll.x, L.create_roll.y, L.create_roll.w, mx, my)) {
+                return true;
+            }
+            if (ui_in(mx, my, L.create_roll)) {
+                SDL_LockMutex(cli->lock);
+                double cur_t = cli->script->elapsed_sec;
+                double dur = cli->script->total_sec > 0.0 ? cli->script->total_sec : script_total_duration_sec(cli->script);
+                SDL_UnlockMutex(cli->lock);
+                if (gui->jam_del_note_mode) {
+                    int idx = gui_find_score_note_at(gui, L.create_roll.x, L.create_roll.y,
+                                                     L.create_roll.w, L.create_roll.h, cur_t, mx, my);
+                    if (idx >= 0) gui_delete_jam_note(gui, cli, idx);
+                    return true;
+                }
+                int gx = L.create_roll.x + 58, gw = L.create_roll.w - 64;
+                if (gw > 0 && mx >= gx && mx < gx + gw) {
+                    double win = gui->score_window_sec > 0.0 ? gui->score_window_sec : 8.0;
+                    double t0 = cur_t - win * 0.25;
+                    double clicked_t = t0 + ((double)(mx - gx) / (double)gw) * win;
+                    if (clicked_t < 0.0) clicked_t = 0.0;
+                    if (clicked_t > dur) clicked_t = dur;
+                    SDL_LockMutex(cli->lock);
+                    if (cli->script->loaded) script_seek(cli->script, cli->rack, clicked_t);
+                    SDL_UnlockMutex(cli->lock);
+                }
                 return true;
             }
             return true;
@@ -4824,18 +4870,42 @@ static void gui_draw_wave_icon(SDL_Renderer *r, int x, int y, uint8_t ctrl, Colo
     }
 }
 
-static int gui_find_hovered_score_voice(const GuiState *gui, int px, int py, int pw, int ph, double cur_t) {
+static int gui_find_score_note_at(const GuiState *gui, int px, int py, int pw, int ph, double cur_t, int mx, int my) {
     if (gui->score_count <= 0) return -1;
-    int mx = 0, my = 0;
-    SDL_GetMouseState(&mx, &my);
-    const int ax = px + 6, ay = py + 26, ah = ph - 32;
+    const int ax = px + 6, ay = py + 26, aw = pw - 12, ah = ph - 32;
     const int gx = px + 58, gw = pw - 64;
-    (void)ax;
     if (!pt_in(mx, my, gx, ay, gw, ah)) return -1;
 
     double win = gui->score_window_sec > 0.0 ? gui->score_window_sec : 8.0;
     double t0 = cur_t - win * 0.25;
     double t1 = t0 + win;
+
+    if (gui->score_sheet_mode) {
+        int step_px = ah / 30;
+        if (step_px < 3) step_px = 3;
+        if (step_px > 7) step_px = 7;
+        int mid_c_y = ay + ah / 2;
+        int sgx = ax + 56, sgw = aw - 64;
+        if (sgw < 24) return -1;
+        int rx_head = step_px + 1;
+        if (rx_head < 4) rx_head = 4;
+        if (rx_head > 6) rx_head = 6;
+        int ry_head = step_px - 1;
+        if (ry_head < 3) ry_head = 3;
+        for (int i = gui->score_count - 1; i >= 0; i--) {
+            const ScoreNote *sn = &gui->score_notes[i];
+            if (sn->start_sec < t0 || sn->start_sec > t1) continue;
+            int nx = sgx + (int)((sn->start_sec - t0) / win * sgw);
+            int dstep = 28, acc = 0;
+            score_midi_to_diatonic(sn->midi, &dstep, &acc);
+            int ny = sheet_step_to_y(dstep, sn->midi >= 60, mid_c_y, step_px);
+            if (pt_in(mx, my, nx - rx_head - 4, ny - ry_head - 4, (rx_head + 4) * 2, (ry_head + 4) * 2)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     const int midi_min = 30, midi_max = 96;
     const int span = midi_max - midi_min + 1;
     int note_h = (ah - 8) / span;
@@ -4854,11 +4924,73 @@ static int gui_find_hovered_score_voice(const GuiState *gui, int px, int py, int
         int nw = x1 - x0;
         if (nw < 3) nw = 3;
         int y = ay + ah - 1 - ((m - midi_min) * (ah - 8)) / span - note_h / 2 - 4;
-        if (pt_in(mx, my, x0, y - 2, nw, note_h + 4)) {
-            return (int)sn->voice;
+        if (pt_in(mx, my, x0, y - 3, nw + 2, note_h + 6)) {
+            return i;
         }
     }
     return -1;
+}
+
+static bool gui_delete_jam_note(GuiState *gui, CliContext *cli, int score_idx) {
+    if (score_idx < 0 || score_idx >= gui->score_count) return false;
+    const ScoreNote *sn = &gui->score_notes[score_idx];
+    double bpm = gui->score_bpm > 20.0 ? gui->score_bpm : (gui->seq_bpm > 20 ? (double)gui->seq_bpm : 120.0);
+    double target_beat = sn->start_sec * (bpm / 60.0);
+
+    int best_t = -1, best_on = -1;
+    double best_diff = 0.25;
+    for (int t = 0; t < GUI_MAX_JAM_TRACKS; t++) {
+        const JamTrack *tr = &gui->jam_tracks[t];
+        if (!tr->used || tr->muted) continue;
+        for (int e = 0; e < tr->event_count; e++) {
+            const JamEvent *je = &tr->events[e];
+            if (!je->gate_on) continue;
+            if (!je->is_drum && je->midi_note != sn->midi) continue;
+            double diff = fabs(je->beat - target_beat);
+            bool prefer = (t == gui->jam_arm_track && fabs(diff - best_diff) < 0.01);
+            if (diff < best_diff || prefer) {
+                best_diff = diff;
+                best_t = t;
+                best_on = e;
+            }
+        }
+    }
+    if (best_t < 0 || best_on < 0) return false;
+
+    JamTrack *tr = &gui->jam_tracks[best_t];
+    uint8_t note = tr->events[best_on].midi_note;
+    bool is_drum = tr->events[best_on].is_drum;
+    int voice = tr->events[best_on].voice;
+    int best_off = -1;
+    for (int e = best_on + 1; e < tr->event_count; e++) {
+        if (!tr->events[e].gate_on &&
+            ((is_drum && tr->events[e].is_drum && tr->events[e].voice == voice) ||
+             (!is_drum && !tr->events[e].is_drum && tr->events[e].midi_note == note))) {
+            best_off = e;
+            break;
+        }
+    }
+
+    if (best_off > best_on) {
+        for (int e = best_off; e + 1 < tr->event_count; e++) tr->events[e] = tr->events[e + 1];
+        tr->event_count--;
+    }
+    for (int e = best_on; e + 1 < tr->event_count; e++) tr->events[e] = tr->events[e + 1];
+    tr->event_count--;
+
+    static const char *const nnames[12] = {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+    gui_bake_jam_tracks(gui, cli);
+    snprintf(gui->status_msg, sizeof(gui->status_msg),
+             "Deleted %s%d at beat %.2f from Track %d.",
+             nnames[note % 12], (note / 12) - 1, target_beat, best_t + 1);
+    return true;
+}
+
+static int gui_find_hovered_score_voice(const GuiState *gui, int px, int py, int pw, int ph, double cur_t) {
+    int mx = 0, my = 0;
+    SDL_GetMouseState(&mx, &my);
+    int idx = gui_find_score_note_at(gui, px, py, pw, ph, cur_t, mx, my);
+    return (idx >= 0) ? (int)gui->score_notes[idx].voice : -1;
 }
 
 static void gui_draw_visual_voices(SDL_Renderer *r, int px, int py, int pw, int ph, const SoundRack *snap, int total_v, int hover_voice) {
@@ -5724,6 +5856,13 @@ void gui_render(GuiState *gui, CliContext *cli) {
         char tr_hdr[64];
         snprintf(tr_hdr, sizeof(tr_hdr), "MULTI-TRACK STUDIO (%d/%d TRACKS)", used_n, GUI_MAX_JAM_TRACKS);
         draw_text(r, tx, ty + 8, tr_hdr, C_CYAN, 1);
+
+        int btn_del_x = L.create_tracks.x + L.create_tracks.w - 210;
+        fill_rect(r, btn_del_x, ty + 4, 102, 20, gui->jam_del_note_mode ? (Color){145, 32, 45, 255} : C_ACCENT);
+        draw_rect(r, btn_del_x, ty + 4, 102, 20, gui->jam_del_note_mode ? C_AMBER : C_BORDER);
+        draw_text(r, btn_del_x + (gui->jam_del_note_mode ? 8 : 18), ty + 10,
+                  gui->jam_del_note_mode ? "DEL NOTE:ON" : "DEL NOTE",
+                  gui->jam_del_note_mode ? C_AMBER : C_TEXT, 1);
 
         int btn_clr_x = L.create_tracks.x + L.create_tracks.w - 100;
         fill_rect(r, btn_clr_x, ty + 4, 92, 20, C_ACCENT);
