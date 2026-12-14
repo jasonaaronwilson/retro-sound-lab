@@ -657,12 +657,11 @@ bool gui_init(GuiState *gui) {
     gui->window = SDL_CreateWindow(
         "Retro Sound Lab - Multi-Chip Rack (SID / YM2612 / YM2608)",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        WIN_W, WIN_H, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE
+        WIN_W, WIN_H, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_MAXIMIZED
     );
     if (!gui->window) return false;
     SDL_SetWindowMinimumSize(gui->window, WIN_W, 760);
-    gui->win_w = WIN_W;
-    gui->win_h = WIN_H;
+    SDL_GetWindowSize(gui->window, &gui->win_w, &gui->win_h);
 
     gui->renderer = SDL_CreateRenderer(
         gui->window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC
@@ -3848,72 +3847,41 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             }
             return true;
         } else if (gui->mode == GUI_MODE_CREATE) {
-            /* Quick timbre starter buttons */
-            const SidPreset qpre[4] = {PRESET_INIT, PRESET_LEAD, PRESET_BASS, PRESET_PAD};
-            for (int p = 0; p < 4; p++) {
-                if (pt_in(mx, my, 180 + p * 78, 82, 72, 20)) {
-                    SDL_LockMutex(cli->lock);
-                    if (cli->rack->chips[0].type == CHIP_SID) {
-                        sid_demo_stop(&cli->rack->chips[0].sid);
-                        sid_load_preset(&cli->rack->chips[0].sid, qpre[p]);
-                    }
-                    SDL_UnlockMutex(cli->lock);
-                    snprintf(gui->status_msg, sizeof(gui->status_msg), "Loaded patch: %s", sid_preset_name(qpre[p]));
+            /* Instrument Selector panel (L.top_left) */
+            if (ui_in(mx, my, L.top_left)) {
+                if (pt_in(mx, my, L.top_left.x + L.top_left.w - 64, L.top_left.y + 4, 56, 18)) {
+                    gui->instr_sel = gui->jam_cur_instr;
+                    gui->mode = GUI_MODE_INSTR;
+                    gui->cmd_focused = false;
                     return true;
                 }
-            }
-            /* Filter LP/BP/HP toggles */
-            const uint8_t fbits[3] = {SID_FILT_LP, SID_FILT_BP, SID_FILT_HP};
-            for (int i = 0; i < 3; i++) {
-                if (pt_in(mx, my, 28 + i * 44, 112, 38, 20)) {
-                    SDL_LockMutex(cli->lock);
-                    for (int c = 0; c < cli->rack->num_chips; c++) {
-                        if (cli->rack->chips[c].type == CHIP_SID) {
-                            sid_poke(&cli->rack->chips[c].sid, 0x18, cli->rack->chips[c].sid.regs[0x18] ^ fbits[i]);
+                int cols = (L.top_left.w >= 640) ? 3 : 2;
+                int rows = 4;
+                int pad = 8;
+                int gx = L.top_left.x + pad;
+                int gy = L.top_left.y + 26;
+                int cw = (L.top_left.w - pad * (cols + 1)) / cols;
+                int ch = 26;
+                for (int i = 0; i < gui->instr_bank.count && i < cols * rows; i++) {
+                    int r_idx = i / cols;
+                    int c_idx = i % cols;
+                    int bx = gx + c_idx * (cw + pad);
+                    int by = gy + r_idx * (ch + 4);
+                    if (pt_in(mx, my, bx, by, cw, ch)) {
+                        gui->jam_cur_instr = i;
+                        gui_apply_live_patch(gui, cli);
+                        if (gui->jam_arm_track >= 0 && gui->jam_arm_track < GUI_MAX_JAM_TRACKS &&
+                            gui->jam_tracks[gui->jam_arm_track].used) {
+                            gui->jam_tracks[gui->jam_arm_track].instr = i;
+                            gui_bake_jam_tracks(gui, cli);
+                        } else {
+                            const InstrumentDef *def = gui_get_bank_instr(gui, i);
+                            snprintf(gui->status_msg, sizeof(gui->status_msg),
+                                     "Selected instrument: %s", def ? def->id : "(none)");
                         }
-                    }
-                    SDL_UnlockMutex(cli->lock);
-                    return true;
-                }
-            }
-            /* Filter route V1/V2/V3 toggles */
-            for (int i = 0; i < 3; i++) {
-                if (pt_in(mx, my, 180 + i * 36, 112, 30, 20)) {
-                    SDL_LockMutex(cli->lock);
-                    if (cli->rack->chips[0].type == CHIP_SID) {
-                        sid_poke(&cli->rack->chips[0].sid, 0x17, cli->rack->chips[0].sid.regs[0x17] ^ (1 << i));
-                    }
-                    SDL_UnlockMutex(cli->lock);
-                    return true;
-                }
-            }
-            /* Filter Cutoff & Resonance bars */
-            if (pt_in(mx, my, 28, 148, 280, 18)) {
-                gui->filter_drag_fc = true;
-                int fc = ((mx - 28) * 2047) / 279;
-                if (fc < 0) fc = 0; if (fc > 2047) fc = 2047;
-                SDL_LockMutex(cli->lock);
-                for (int c = 0; c < cli->rack->num_chips; c++) {
-                    if (cli->rack->chips[c].type == CHIP_SID) {
-                        sid_poke(&cli->rack->chips[c].sid, 0x15, (uint8_t)(fc & 0x07));
-                        sid_poke(&cli->rack->chips[c].sid, 0x16, (uint8_t)((fc >> 3) & 0xFF));
+                        return true;
                     }
                 }
-                SDL_UnlockMutex(cli->lock);
-                return true;
-            }
-            if (pt_in(mx, my, 324, 148, 164, 18)) {
-                gui->filter_drag_res = true;
-                int res = ((mx - 324) * 15) / 163;
-                if (res < 0) res = 0; if (res > 15) res = 15;
-                SDL_LockMutex(cli->lock);
-                for (int c = 0; c < cli->rack->num_chips; c++) {
-                    if (cli->rack->chips[c].type == CHIP_SID) {
-                        uint8_t r17 = cli->rack->chips[c].sid.regs[0x17] & 0x0F;
-                        sid_poke(&cli->rack->chips[c].sid, 0x17, (uint8_t)((res << 4) | r17));
-                    }
-                }
-                SDL_UnlockMutex(cli->lock);
                 return true;
             }
             /* MIDI Jam Recorder controls (L.create_jam) */
@@ -5000,9 +4968,9 @@ void gui_render(GuiState *gui, CliContext *cli) {
             }
         }
     } else {
-    /* 2. Top-Left Panel (Mode-Specific: Analysis / Filter Lab) */
-    fill_rect(r, 16, 76, 488, 142, C_PANEL);
-    draw_rect(r, 16, 76, 488, 142, C_BORDER);
+    /* 2. Top-Left Panel (Mode-Specific: Analysis / Instrument Selector) */
+    fill_rect(r, L.top_left.x, L.top_left.y, L.top_left.w, L.top_left.h, C_PANEL);
+    draw_rect(r, L.top_left.x, L.top_left.y, L.top_left.w, L.top_left.h, C_BORDER);
 
     if (gui->mode == GUI_MODE_ANALYSIS) {
         draw_text(r, 28, 84, "ANALYSIS IO", C_AMBER, 1);
@@ -5069,67 +5037,68 @@ void gui_render(GuiState *gui, CliContext *cli) {
             }
         }
     } else {
-        /* GUI_MODE_CREATE: Interactive Filter & Quick Patch Lab */
-        draw_text(r, 28, 86, "FILTER & PATCH LAB", C_CYAN, 1);
-        const char *qnames[4] = {"INIT", "LEAD", "BASS", "PAD"};
-        for (int p = 0; p < 4; p++) {
-            fill_rect(r, 180 + p * 78, 82, 72, 20, C_ACCENT);
-            draw_rect(r, 180 + p * 78, 82, 72, 20, C_BORDER);
-            draw_text(r, 198 + p * 78, 88, qnames[p], C_TEXT, 1);
+        /* GUI_MODE_CREATE: Instrument Selector */
+        char ihdr[48];
+        snprintf(ihdr, sizeof(ihdr), "SELECT INSTRUMENT (%d)", gui->instr_bank.count);
+        draw_text(r, L.top_left.x + 8, L.top_left.y + 8, ihdr, C_GREEN, 1);
+
+        int ex = L.top_left.x + L.top_left.w - 64;
+        fill_rect(r, ex, L.top_left.y + 4, 56, 18, C_ACCENT);
+        draw_rect(r, ex, L.top_left.y + 4, 56, 18, C_CYAN);
+        draw_text(r, ex + 12, L.top_left.y + 9, "EDIT", C_CYAN, 1);
+
+        int cols = (L.top_left.w >= 640) ? 3 : 2;
+        int rows = 4;
+        int pad = 8;
+        int gx = L.top_left.x + pad;
+        int gy = L.top_left.y + 26;
+        int cw = (L.top_left.w - pad * (cols + 1)) / cols;
+        int ch = 26;
+        for (int i = 0; i < gui->instr_bank.count && i < cols * rows; i++) {
+            const InstrumentDef *d = &gui->instr_bank.items[i];
+            bool sel = (i == gui->jam_cur_instr);
+            int r_idx = i / cols;
+            int c_idx = i % cols;
+            int bx = gx + c_idx * (cw + pad);
+            int by = gy + r_idx * (ch + 4);
+            fill_rect(r, bx, by, cw, ch, sel ? (Color){24, 78, 58, 255} : C_BG);
+            draw_rect(r, bx, by, cw, ch, sel ? C_GREEN : C_BORDER);
+
+            char lbl[32];
+            int max_c = (cw - 44) / 8;
+            if (max_c < 6) max_c = 6;
+            if (max_c > 24) max_c = 24;
+            snprintf(lbl, sizeof(lbl), "%.*s", max_c, d->id);
+            draw_text(r, bx + 8, by + 9, lbl, sel ? C_GREEN : C_TEXT, 1);
+
+            bool has_fm = false, has_sub = false;
+            for (int u = 0; u < d->unit_count; u++) {
+                if (!d->units[u].enabled) continue;
+                if (d->units[u].kind == INSTR_UNIT_FM) has_fm = true;
+                else has_sub = true;
+            }
+            const char *tag = (has_fm && has_sub) ? "MIX" : (has_fm ? "FM" : "SUB");
+            Color tc = (has_fm && has_sub) ? C_CYAN : (has_fm ? C_AMBER : C_GREEN);
+            draw_text(r, bx + cw - 30, by + 9, tag, tc, 1);
         }
-        const SidChip *sid0 = &snap.chips[0].sid;
-        uint16_t fc = ((uint16_t)sid0->regs[0x16] << 3) | (sid0->regs[0x15] & 0x07);
-        uint8_t res = (sid0->regs[0x17] >> 4) & 0x0F;
-        uint8_t route = sid0->regs[0x17] & 0x07;
-        uint8_t fmode = sid0->regs[0x18];
-
-        const char *fnames[3] = {"LP", "BP", "HP"};
-        const uint8_t fbits[3] = {SID_FILT_LP, SID_FILT_BP, SID_FILT_HP};
-        for (int i = 0; i < 3; i++) {
-            bool on = (fmode & fbits[i]) != 0;
-            fill_rect(r, 28 + i * 44, 112, 38, 20, on ? (Color){40, 110, 80, 255} : C_BG);
-            draw_rect(r, 28 + i * 44, 112, 38, 20, on ? C_GREEN : C_BORDER);
-            draw_text(r, 38 + i * 44, 118, fnames[i], on ? C_TEXT : C_DIM, 1);
-        }
-        draw_text(r, 162, 118, "->", C_DIM, 1);
-        for (int i = 0; i < 3; i++) {
-            bool on = (route & (1 << i)) != 0;
-            char lbl[4];
-            snprintf(lbl, sizeof(lbl), "V%d", i + 1);
-            fill_rect(r, 180 + i * 36, 112, 30, 20, on ? (Color){40, 90, 130, 255} : C_BG);
-            draw_rect(r, 180 + i * 36, 112, 30, 20, on ? C_CYAN : C_BORDER);
-            draw_text(r, 187 + i * 36, 118, lbl, on ? C_TEXT : C_DIM, 1);
-        }
-
-        char cbuf[32], rbuf2[24];
-        snprintf(cbuf, sizeof(cbuf), "CUTOFF: $%03X (%d)", fc, fc);
-        snprintf(rbuf2, sizeof(rbuf2), "RES: %2d", res);
-        draw_text(r, 28, 174, cbuf, C_AMBER, 1);
-        draw_text(r, 324, 174, rbuf2, C_MAGENTA, 1);
-
-        fill_rect(r, 28, 148, 280, 18, C_BG);
-        draw_rect(r, 28, 148, 280, 18, C_BORDER);
-        fill_rect(r, 30, 150, (fc * 276) / 2047, 14, C_AMBER);
-
-        fill_rect(r, 324, 148, 164, 18, C_BG);
-        draw_rect(r, 324, 148, 164, 18, C_BORDER);
-        fill_rect(r, 326, 150, (res * 160) / 15, 14, C_MAGENTA);
     }
 
     /* 3. Top-Right Panel: Oscilloscope, 6502 Memory Map, or RSLAB Register Inspector */
-    fill_rect(r, 520, 76, 504, 142, C_PANEL);
-    draw_rect(r, 520, 76, 504, 142, C_BORDER);
+    fill_rect(r, L.top_right.x, L.top_right.y, L.top_right.w, L.top_right.h, C_PANEL);
+    draw_rect(r, L.top_right.x, L.top_right.y, L.top_right.w, L.top_right.h, C_BORDER);
     if (gui->mode == GUI_MODE_ANALYSIS && gui->analysis_view != 1) {
         if (!gui->inspect_valid) gui_eval_rslab_at_time(gui, cli, doc_elapsed);
-        draw_text(r, 528, 84, "REGISTER INSPECTOR", C_CYAN, 1);
+        int rx0 = L.top_right.x + 8;
+        int rx_end = L.top_right.x + L.top_right.w;
+        draw_text(r, rx0, 84, "REGISTER INSPECTOR", C_CYAN, 1);
 
         char clbl[24];
         snprintf(clbl, sizeof(clbl), "CHIP %d/%d", gui->inspect_chip + 1, snap.num_chips);
-        fill_rect(r, 896, 80, 22, 16, C_ACCENT); draw_rect(r, 896, 80, 22, 16, C_BORDER);
-        draw_text(r, 903, 84, "<", C_TEXT, 1);
-        draw_text(r, 924, 84, clbl, C_AMBER, 1);
-        fill_rect(r, 998, 80, 22, 16, C_ACCENT); draw_rect(r, 998, 80, 22, 16, C_BORDER);
-        draw_text(r, 1005, 84, ">", C_TEXT, 1);
+        fill_rect(r, rx_end - 128, 80, 22, 16, C_ACCENT); draw_rect(r, rx_end - 128, 80, 22, 16, C_BORDER);
+        draw_text(r, rx_end - 121, 84, "<", C_TEXT, 1);
+        draw_text(r, rx_end - 100, 84, clbl, C_AMBER, 1);
+        fill_rect(r, rx_end - 26, 80, 22, 16, C_ACCENT); draw_rect(r, rx_end - 26, 80, 22, 16, C_BORDER);
+        draw_text(r, rx_end - 19, 84, ">", C_TEXT, 1);
 
         if (gui->inspect_valid && gui->inspect_chip_type == CHIP_SID) {
             const uint8_t *rg = gui->inspect_regs;
@@ -5140,7 +5109,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
                 char vline[80];
                 snprintf(vline, sizeof(vline), "V%d: F=$%04X  PW=$%03X  CR=$%02X  AD=$%02X  SR=$%02X",
                          v + 1, freq, pw, rg[b + 4], rg[b + 5], rg[b + 6]);
-                draw_text(r, 528, 110 + v * 18, vline, (rg[b + 4] & 1) ? C_GREEN : C_TEXT, 1);
+                draw_text(r, rx0, 110 + v * 18, vline, (rg[b + 4] & 1) ? C_GREEN : C_TEXT, 1);
             }
             uint16_t fc = (uint16_t)(((uint16_t)rg[0x16] << 3) | (rg[0x15] & 0x07));
             uint8_t res = (rg[0x17] >> 4) & 0x0F;
@@ -5150,16 +5119,16 @@ void gui_render(GuiState *gui, CliContext *cli) {
             char fline[80];
             snprintf(fline, sizeof(fline), "FLT: CUT=$%03X (%4u)  RES=%2u  MD=%X  RT=%X  VOL=%2u",
                      fc, fc, res, md, rt, vol2);
-            draw_text(r, 528, 168, fline, C_AMBER, 1);
+            draw_text(r, rx0, 168, fline, C_AMBER, 1);
         } else {
-            draw_text(r, 528, 124, "Non-SID chip or no script loaded.", C_DIM, 1);
+            draw_text(r, rx0, 124, "Non-SID chip or no script loaded.", C_DIM, 1);
         }
         char tline[80];
         snprintf(tline, sizeof(tline), "t = %.3fs / %.3fs   [Click scrubber or script line]",
                  gui->inspect_time_sec, doc_total);
-        draw_text(r, 528, 194, tline, C_DIM, 1);
+        draw_text(r, rx0, 194, tline, C_DIM, 1);
     } else if (gui->mode == GUI_MODE_ANALYSIS && has_sid) {
-        draw_text(r, 528, 82, "6502 MEMORY MAP (AMBER=EXEC  MAGENTA=DATA  DIM=UNUSED)", C_DIM, 1);
+        draw_text(r, L.top_right.x + 8, 82, "6502 MEMORY MAP (AMBER=EXEC  MAGENTA=DATA  DIM=UNUSED)", C_DIM, 1);
         SDL_LockMutex(cli->lock);
         const uint8_t *sr = cli->script->sid_raw;
         size_t slen = cli->script->sid_raw_len;
@@ -5172,7 +5141,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
             plen -= 2;
         }
         if ((size_t)laddr + plen > 65536) plen = 65536 - laddr;
-        const int gx = 528, gy = 98, gw = 488, gh = 110;
+        const int gx = L.top_right.x + 8, gy = 98, gw = L.top_right.w - 16, gh = 110;
         fill_rect(r, gx, gy, gw, gh, C_BG);
         if (st && plen > 0) {
             const int cols = 64, rows = 16, cells = cols * rows;
@@ -5192,9 +5161,8 @@ void gui_render(GuiState *gui, CliContext *cli) {
         }
         SDL_UnlockMutex(cli->lock);
     } else {
-        draw_text(r, 528, 82, stereo ? "STEREO OSCILLOSCOPE (L=CYAN  R=MAGENTA)" : "MONO OSCILLOSCOPE", C_DIM, 1);
-
-        int sx = 528, sw = 488;
+        int sx = L.top_right.x + 8, sw = L.top_right.w - 16;
+        draw_text(r, sx, 82, stereo ? "STEREO OSCILLOSCOPE (L=CYAN  R=MAGENTA)" : "MONO OSCILLOSCOPE", C_DIM, 1);
         if (stereo) {
             int mid_l = 124, mid_r = 182;
             set_col(r, (Color){45, 50, 85, 255});
