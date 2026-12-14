@@ -478,6 +478,7 @@ void ym_render_stereo(YmChip *ym, float *out_lr, int num_frames) {
             }
             #undef OP_SIN
 
+            ym->scope_v[ch][ym->scope_pos] = ch_out;
             if (!ym->voice_muted[ch]) {
                 float gl = (ym->fm[ch].pan_lr & 0x80) ? 1.0f : 0.0f;
                 float gr = (ym->fm[ch].pan_lr & 0x40) ? 1.0f : 0.0f;
@@ -509,6 +510,7 @@ void ym_render_stereo(YmChip *ym, float *out_lr, int num_frames) {
                 else if (ym->ssg[s].noise_on) sig = nz;
                 else if (ym->ssg[s].tone_on) sig = tone;
 
+                ym->scope_v[6 + s][ym->scope_pos] = sig * env;
                 if (!ym->voice_muted[6 + s]) {
                     float sv = sig * env * ((float)ym->ssg[s].vol / 15.0f) * 0.14f;
                     float gl = 0.7071f, gr = 0.7071f;
@@ -523,6 +525,7 @@ void ym_render_stereo(YmChip *ym, float *out_lr, int num_frames) {
             }
         }
 
+        ym->scope_pos = (ym->scope_pos + 1) % 1024;
         out_lr[i * 2 + 0] = l * mvol;
         out_lr[i * 2 + 1] = r * mvol;
     }

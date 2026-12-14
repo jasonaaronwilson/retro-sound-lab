@@ -65,6 +65,7 @@ typedef struct {
     /* Active voice for UI */
     int  active_voice;      /* 0..23 */
     int  voice_bank;        /* 0..N (shows voices bank*3 .. bank*3+2) */
+    int  scope_voice;       /* -1 = MIX (L/R), 0..23 = single voice scope */
 
     /* Spectrum analyzer smoothing */
     #define GUI_SPEC_BARS 64

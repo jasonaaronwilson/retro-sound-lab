@@ -599,6 +599,9 @@ void sid_render_stereo(SidChip *sid, float *out_lr, int num_frames) {
         out_lr[i * 2 + 1] = r;
 
         /* Record to oscilloscope ring buffer */
+        for (int v = 0; v < 3; v++) {
+            sid->scope_v[v][sid->scope_pos] = v_out[v];
+        }
         sid->scope_l[sid->scope_pos] = l;
         sid->scope_r[sid->scope_pos] = r;
         sid->scope_pos = (sid->scope_pos + 1) % SID_SCOPE_LEN;

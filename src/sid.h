@@ -63,9 +63,10 @@ typedef struct {
     double sample_rate;
 
     /* Oscilloscope ring buffer for GUI visualization */
-    #define SID_SCOPE_LEN 512
+    #define SID_SCOPE_LEN 1024
     float scope_l[SID_SCOPE_LEN];
     float scope_r[SID_SCOPE_LEN];
+    float scope_v[3][SID_SCOPE_LEN];
     int   scope_pos;
 
     /* Software mixer mute (does not affect registers/envelopes/sync) */

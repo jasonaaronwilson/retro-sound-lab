@@ -615,6 +615,7 @@ bool gui_init(GuiState *gui) {
     gui->mode = GUI_MODE_VISUAL;
     gui->active_voice = 0;
     gui->voice_bank = 0;
+    gui->scope_voice = -1;
     gui->analysis_sample_frames = sidfile_use_sample_frames();
     gui->analysis_window = 256;
     gui->analysis_view = 0;
@@ -3545,6 +3546,14 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
             return gui_handle_instr_click(gui, cli, &L, mx, my);
         }
         if (gui->mode == GUI_MODE_VISUAL) {
+            if (ui_in(mx, my, L.top_left)) {
+                SDL_LockMutex(cli->lock);
+                int tv = rack_total_voices(cli->rack);
+                SDL_UnlockMutex(cli->lock);
+                gui->scope_voice++;
+                if (gui->scope_voice >= tv) gui->scope_voice = -1;
+                return true;
+            }
             if (ui_in(mx, my, L.top_right)) {
                 SDL_LockMutex(cli->lock);
                 int tv = rack_total_voices(cli->rack);
@@ -3569,7 +3578,7 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 }
                 return true;
             }
-            if (pt_in(mx, my, 856, 358, 26, 18)) {
+            if (pt_in(mx, my, L.vis_score.x + L.vis_score.w - 168, L.vis_score.y + 4, 26, 18)) {
                 if (gui->score_window_sec > 2.0) gui->score_window_sec *= 0.5;
                 return true;
             }
@@ -3884,6 +3893,14 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 }
                 return true;
             }
+            if (ui_in(mx, my, L.top_right)) {
+                SDL_LockMutex(cli->lock);
+                int tv = rack_total_voices(cli->rack);
+                SDL_UnlockMutex(cli->lock);
+                gui->scope_voice++;
+                if (gui->scope_voice >= tv) gui->scope_voice = -1;
+                return true;
+            }
             /* MIDI Jam Recorder controls (L.create_jam) */
             if (ui_in(mx, my, L.create_jam)) {
                 int jx = L.create_jam.x + 8;
@@ -4149,12 +4166,94 @@ static Color score_note_color(const ScoreNote *sn, int total_v, bool active) {
                        active ? 1.00f : 0.90f);
 }
 
-static void gui_draw_oscilloscope(SDL_Renderer *r, int px, int py, int pw, int ph, const SoundRack *snap, bool stereo) {
+static int gui_scope_find_trigger(const float *buf, int pos, int len, int search_len) {
+    if (search_len < 2) return pos;
+    if (search_len >= len) search_len = len - 1;
+    float peak = 0.0f;
+    for (int i = 0; i < search_len; i++) {
+        float a = fabsf(buf[(pos + i) % len]);
+        if (a > peak) peak = a;
+    }
+    if (peak < 0.005f) return pos;
+
+    float arm_lvl = -0.15f * peak;
+    float trig_lvl = 0.05f * peak;
+    bool armed = false;
+    for (int i = 1; i < search_len; i++) {
+        int i0 = (pos + i - 1) % len;
+        int i1 = (pos + i) % len;
+        if (!armed) {
+            if (buf[i0] <= arm_lvl) armed = true;
+            else continue;
+        }
+        if (buf[i0] <= trig_lvl && buf[i1] > trig_lvl) {
+            return i1;
+        }
+    }
+    return pos;
+}
+
+static void gui_scope_draw_trace(SDL_Renderer *r, const float *buf, int len, int trig_idx,
+                                 double win_samples, int sx, int sw, int mid_y, float amp, Color col) {
+    set_col(r, col);
+    int prev_y = mid_y;
+    for (int x = 0; x < sw; x++) {
+        double f = (double)trig_idx + ((double)x / (double)(sw > 1 ? sw - 1 : 1)) * win_samples;
+        int i0 = ((int)f) % len;
+        if (i0 < 0) i0 += len;
+        int i1 = (i0 + 1) % len;
+        float frac = (float)(f - floor(f));
+        float v = buf[i0] * (1.0f - frac) + buf[i1] * frac;
+        int y = mid_y - (int)(v * amp);
+        if (x > 0) SDL_RenderDrawLine(r, sx + x - 1, prev_y, sx + x, y);
+        prev_y = y;
+    }
+}
+
+static void gui_draw_oscilloscope(SDL_Renderer *r, int px, int py, int pw, int ph,
+                                  const SoundRack *snap, bool stereo, int scope_voice) {
     fill_rect(r, px, py, pw, ph, C_PANEL);
     draw_rect(r, px, py, pw, ph, C_BORDER);
-    draw_text(r, px + 8, py + 6, stereo ? "STEREO OSCILLOSCOPE (L=CYAN  R=MAGENTA)" : "MONO OSCILLOSCOPE", C_DIM, 1);
 
     int sx = px + 8, sw = pw - 16;
+    if (sw < 4) return;
+
+    int tv = rack_total_voices(snap);
+    if (scope_voice >= 0 && scope_voice < tv) {
+        int c_idx = 0, lv = 0;
+        if (rack_map_voice(snap, scope_voice, &c_idx, &lv)) {
+            const ChipSlot *cs = &snap->chips[c_idx];
+            const float *vbuf = (cs->type == CHIP_SID) ? cs->sid.scope_v[lv] : cs->ym.scope_v[lv];
+            int vpos = (cs->type == CHIP_SID) ? cs->sid.scope_pos : cs->ym.scope_pos;
+            double hz = rack_get_voice_freq_hz(snap, scope_voice);
+            double sr = snap->sample_rate > 0.0 ? snap->sample_rate : 44100.0;
+            double win_samples = (hz > 15.0) ? (2.5 * sr / hz) : 256.0;
+            if (win_samples < 24.0) win_samples = 24.0;
+            if (win_samples > (double)(RACK_SCOPE_LEN / 2)) win_samples = (double)(RACK_SCOPE_LEN / 2);
+            int search_len = RACK_SCOPE_LEN - (int)ceil(win_samples) - 2;
+            int trig = gui_scope_find_trigger(vbuf, vpos, RACK_SCOPE_LEN, search_len);
+
+            char nbuf[16];
+            sid_hz_to_note_name(hz, nbuf, sizeof(nbuf));
+            char hdr[96];
+            snprintf(hdr, sizeof(hdr), "VOICE %d SCOPE (%s %.0fHz) [CLICK: NEXT]", scope_voice + 1, nbuf, hz);
+            draw_text(r, px + 8, py + 6, hdr, C_CYAN, 1);
+
+            int mid_m = py + (ph * 54) / 100;
+            float amp = (float)(ph * 34) / 100.0f;
+            set_col(r, (Color){45, 50, 85, 255});
+            SDL_RenderDrawLine(r, sx, mid_m, sx + sw, mid_m);
+            gui_scope_draw_trace(r, vbuf, RACK_SCOPE_LEN, trig, win_samples, sx, sw, mid_m, amp, C_GREEN);
+            return;
+        }
+    }
+
+    draw_text(r, px + 8, py + 6,
+              stereo ? "STEREO SCOPE (L=CYAN R=MAG) [CLICK: VOICE]" : "MONO SCOPE [CLICK: VOICE]",
+              C_DIM, 1);
+    int trig_l = gui_scope_find_trigger(snap->scope_l, snap->scope_pos, RACK_SCOPE_LEN, RACK_SCOPE_LEN / 2);
+    double mix_win = (double)(RACK_SCOPE_LEN / 2);
+
     if (stereo) {
         int mid_l = py + (ph * 34) / 100;
         int mid_r = py + (ph * 74) / 100;
@@ -4163,35 +4262,14 @@ static void gui_draw_oscilloscope(SDL_Renderer *r, int px, int py, int pw, int p
         SDL_RenderDrawLine(r, sx, mid_l, sx + sw, mid_l);
         SDL_RenderDrawLine(r, sx, mid_r, sx + sw, mid_r);
 
-        set_col(r, C_CYAN);
-        for (int i = 1; i < sw; i++) {
-            int idx0 = (snap->scope_pos + (i - 1) * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
-            int idx1 = (snap->scope_pos + i * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
-            int y0 = mid_l - (int)(snap->scope_l[idx0] * amp);
-            int y1 = mid_l - (int)(snap->scope_l[idx1] * amp);
-            SDL_RenderDrawLine(r, sx + i - 1, y0, sx + i, y1);
-        }
-        set_col(r, C_MAGENTA);
-        for (int i = 1; i < sw; i++) {
-            int idx0 = (snap->scope_pos + (i - 1) * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
-            int idx1 = (snap->scope_pos + i * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
-            int y0 = mid_r - (int)(snap->scope_r[idx0] * amp);
-            int y1 = mid_r - (int)(snap->scope_r[idx1] * amp);
-            SDL_RenderDrawLine(r, sx + i - 1, y0, sx + i, y1);
-        }
+        gui_scope_draw_trace(r, snap->scope_l, RACK_SCOPE_LEN, trig_l, mix_win, sx, sw, mid_l, amp, C_CYAN);
+        gui_scope_draw_trace(r, snap->scope_r, RACK_SCOPE_LEN, trig_l, mix_win, sx, sw, mid_r, amp, C_MAGENTA);
     } else {
         int mid_m = py + (ph * 54) / 100;
         float amp = (float)(ph * 34) / 100.0f;
         set_col(r, (Color){45, 50, 85, 255});
         SDL_RenderDrawLine(r, sx, mid_m, sx + sw, mid_m);
-        set_col(r, C_GREEN);
-        for (int i = 1; i < sw; i++) {
-            int idx0 = (snap->scope_pos + (i - 1) * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
-            int idx1 = (snap->scope_pos + i * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
-            int y0 = mid_m - (int)(snap->scope_l[idx0] * amp);
-            int y1 = mid_m - (int)(snap->scope_l[idx1] * amp);
-            SDL_RenderDrawLine(r, sx + i - 1, y0, sx + i, y1);
-        }
+        gui_scope_draw_trace(r, snap->scope_l, RACK_SCOPE_LEN, trig_l, mix_win, sx, sw, mid_m, amp, C_GREEN);
     }
 }
 
@@ -4770,7 +4848,8 @@ void gui_render(GuiState *gui, CliContext *cli) {
     if (gui->mode == GUI_MODE_VISUAL) {
         /* Visual Player: Half-width Oscilloscope + Mini Note Boxes + Full-width Spectrum + Score Timeline */
         gui->hover_voice = gui_find_hovered_score_voice(gui, L.vis_score.x, L.vis_score.y, L.vis_score.w, L.vis_score.h, doc_elapsed);
-        gui_draw_oscilloscope(r, L.top_left.x, L.top_left.y, L.top_left.w, L.top_left.h, &snap, stereo);
+        gui_draw_oscilloscope(r, L.top_left.x, L.top_left.y, L.top_left.w, L.top_left.h, &snap, stereo,
+                              gui->hover_voice >= 0 ? gui->hover_voice : gui->scope_voice);
         gui_draw_visual_voices(r, L.top_right.x, L.top_right.y, L.top_right.w, L.top_right.h, &snap, total_v, gui->hover_voice);
         gui_draw_spectrum(r, gui, L.vis_spec.x, L.vis_spec.y, L.vis_spec.w, L.vis_spec.h, &snap);
         gui_draw_score_view(r, gui, L.vis_score.x, L.vis_score.y, L.vis_score.w, L.vis_score.h, doc_elapsed, doc_total);
@@ -5144,43 +5223,7 @@ void gui_render(GuiState *gui, CliContext *cli) {
         }
         SDL_UnlockMutex(cli->lock);
     } else {
-        int sx = L.top_right.x + 8, sw = L.top_right.w - 16;
-        draw_text(r, sx, 82, stereo ? "STEREO OSCILLOSCOPE (L=CYAN  R=MAGENTA)" : "MONO OSCILLOSCOPE", C_DIM, 1);
-        if (stereo) {
-            int mid_l = 124, mid_r = 182;
-            set_col(r, (Color){45, 50, 85, 255});
-            SDL_RenderDrawLine(r, sx, mid_l, sx + sw, mid_l);
-            SDL_RenderDrawLine(r, sx, mid_r, sx + sw, mid_r);
-
-            set_col(r, C_CYAN);
-            for (int i = 1; i < sw; i++) {
-                int idx0 = (snap.scope_pos + (i - 1) * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
-                int idx1 = (snap.scope_pos + i * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
-                int y0 = mid_l - (int)(snap.scope_l[idx0] * 24.0f);
-                int y1 = mid_l - (int)(snap.scope_l[idx1] * 24.0f);
-                SDL_RenderDrawLine(r, sx + i - 1, y0, sx + i, y1);
-            }
-            set_col(r, C_MAGENTA);
-            for (int i = 1; i < sw; i++) {
-                int idx0 = (snap.scope_pos + (i - 1) * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
-                int idx1 = (snap.scope_pos + i * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
-                int y0 = mid_r - (int)(snap.scope_r[idx0] * 24.0f);
-                int y1 = mid_r - (int)(snap.scope_r[idx1] * 24.0f);
-                SDL_RenderDrawLine(r, sx + i - 1, y0, sx + i, y1);
-            }
-        } else {
-            int mid_m = 153;
-            set_col(r, (Color){45, 50, 85, 255});
-            SDL_RenderDrawLine(r, sx, mid_m, sx + sw, mid_m);
-            set_col(r, C_GREEN);
-            for (int i = 1; i < sw; i++) {
-                int idx0 = (snap.scope_pos + (i - 1) * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
-                int idx1 = (snap.scope_pos + i * RACK_SCOPE_LEN / sw) % RACK_SCOPE_LEN;
-                int y0 = mid_m - (int)(snap.scope_l[idx0] * 48.0f);
-                int y1 = mid_m - (int)(snap.scope_l[idx1] * 48.0f);
-                SDL_RenderDrawLine(r, sx + i - 1, y0, sx + i, y1);
-            }
-        }
+        gui_draw_oscilloscope(r, L.top_right.x, L.top_right.y, L.top_right.w, L.top_right.h, &snap, stereo, gui->scope_voice);
     }
 
     if (gui->mode == GUI_MODE_ANALYSIS) {
