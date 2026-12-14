@@ -3942,23 +3942,6 @@ bool gui_handle_event(GuiState *gui, const SDL_Event *ev, CliContext *cli) {
                 int tx = L.create_tracks.x + 8;
                 int ty = L.create_tracks.y;
                 int tw = L.create_tracks.w - 16;
-                if (pt_in(mx, my, L.create_tracks.x + L.create_tracks.w - 208, ty + 4, 102, 20)) {
-                    int free_slot = -1;
-                    for (int t = 0; t < GUI_MAX_JAM_TRACKS; t++) {
-                        if (!gui->jam_tracks[t].used) { free_slot = t; break; }
-                    }
-                    if (free_slot >= 0) {
-                        gui->jam_tracks[free_slot].used = true;
-                        gui->jam_tracks[free_slot].instr = gui->jam_cur_instr;
-                        gui->jam_tracks[free_slot].muted = false;
-                        gui->jam_tracks[free_slot].solo = false;
-                        gui->jam_tracks[free_slot].event_count = 0;
-                        gui->jam_arm_track = free_slot;
-                        snprintf(gui->status_msg, sizeof(gui->status_msg),
-                                 "Added & armed Track %d.", free_slot + 1);
-                    }
-                    return true;
-                }
                 if (pt_in(mx, my, L.create_tracks.x + L.create_tracks.w - 100, ty + 4, 92, 20)) {
                     for (int t = 0; t < GUI_MAX_JAM_TRACKS; t++) {
                         memset(&gui->jam_tracks[t], 0, sizeof(JamTrack));
@@ -5382,11 +5365,6 @@ void gui_render(GuiState *gui, CliContext *cli) {
         char tr_hdr[64];
         snprintf(tr_hdr, sizeof(tr_hdr), "MULTI-TRACK STUDIO (%d/%d TRACKS)", used_n, GUI_MAX_JAM_TRACKS);
         draw_text(r, tx, ty + 8, tr_hdr, C_CYAN, 1);
-
-        int btn_add_x = L.create_tracks.x + L.create_tracks.w - 208;
-        fill_rect(r, btn_add_x, ty + 4, 102, 20, C_ACCENT);
-        draw_rect(r, btn_add_x, ty + 4, 102, 20, C_GREEN);
-        draw_text(r, btn_add_x + 10, ty + 10, "+NEW TRACK", C_GREEN, 1);
 
         int btn_clr_x = L.create_tracks.x + L.create_tracks.w - 100;
         fill_rect(r, btn_clr_x, ty + 4, 92, 20, C_ACCENT);
