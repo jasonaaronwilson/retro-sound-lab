@@ -30,6 +30,7 @@ typedef struct {
     uint8_t midi_note;
     bool    gate_on;
     bool    is_drum;
+    uint8_t velocity;
 } JamEvent;
 
 #define GUI_MAX_JAM_TRACKS 6
@@ -37,8 +38,9 @@ typedef struct {
 
 typedef struct {
     bool     used;
-    int      instr;      /* 0=E-PIANO, 1=HANDBELL, 2=BASS, 3=LEAD */
+    int      instr;      /* Index into GuiState::instr_bank */
     bool     muted;
+    bool     solo;
     int      event_count;
     JamEvent events[GUI_MAX_TRACK_EVENTS];
 } JamTrack;
@@ -185,6 +187,7 @@ typedef struct {
     uint8_t       jam_rec_pad_note;
     bool          jam_rec_pad_learn;
     int           jam_cur_instr;
+    int           jam_arm_track;  /* -1 = auto next free slot, 0..5 = target track */
     JamTrack      jam_tracks[GUI_MAX_JAM_TRACKS];
 
     /* Instrument Design Tab state */
