@@ -264,3 +264,167 @@ recorded audio, they target very different layers of the stack:
     6502 `.sid` machine code, `.rslab` can be read, searched, edited
     in any text editor, and version-controlled in Git, while still
     using musical notation (`C4`, `A5 - 0.50Hz`, `50%`) where helpful.
+
+---
+
+## 11. High-Level Instruments, Virtual Voices & Multi-Track Composition (Design Spec)
+
+To bridge high-level musical performance (like live MIDI capture) with
+low-level chip registers, `.rslab` defines a **high-level layer**
+built around **Instruments**, **Tracks**, and **Virtual Voices**.
+
+### Design Goals
+
+1. **Instrument-Agnostic Tracks:** A recorded track stores *key-down*
+(`pitch`, `velocity`) and *key-up* events bound to an instrument
+ID—not hardcoded chip registers—so swapping a track from
+`"warm_epiano"` to `"handbell"` is a one-line change.
+2. **Instruments as Multi-Unit Synthesis Programs:** An instrument is a
+   reusable formula/macro identified by a unique string ID. Given
+   `(freq, velocity)`, it instantiates **one or more heterogeneous
+   synthesis units** (`unit 1`, `unit 2`, ...)—mixing **FM** and
+   **Subtractive** units freely, each with its own optional **`delay`**
+   (initial offset from `note_on`), detune, panning, and envelope. On
+   `note_off`, each unit enters its own **release** phase and returns
+   its physical voice/chip resources to the free pool once its tail
+   finishes.
+3. **Unbounded Virtual Voices -> Multi-Unit Hardware Allocation:**
+   Tracks use virtual voices with no fixed hardware limit. The player
+   (or exporter) performs **compiler-style live-range register
+   allocation** over each unit's `[note_on + delay, note_off +
+   release_tail]` interval to pack virtual notes onto physical SID /
+   YM2612 / YM2608 channels.
+
+### Instrument Definitions (`instrument "<id>"`)
+
+Each instrument has a unique string ID and contains one or more
+`unit` blocks. Units within the same instrument **do not** have to be
+the same synthesis type—an instrument can combine an FM unit with a
+Subtractive/SID unit, or layer multiple slightly staggered units like
+two violin players with slightly different starts, ends, and timbres:
+
+```text
+instrument "twin_violins" {
+    // Player 1: enters immediately on left-center with quicker bow attack
+    unit 1 {
+        kind   = SUBTRACTIVE;
+        delay  = 0ms;
+        pan    = 64;
+        detune = -6;
+        osc    { wave = SAW; }
+        env    { attack = 35ms; decay = 180ms; sustain = 80%; release = 220ms; }
+        filter { mode = LP; cutoff = 1100; res = 4; }
+        lfo    { target = FREQ; rate = 5.2Hz; depth = 18; }
+    }
+
+    // Player 2: enters 18ms later on right-center with gentler attack & warmer vibrato
+    unit 2 {
+        kind   = SUBTRACTIVE;
+        delay  = 18ms;
+        pan    = 192;
+        detune = +6;
+        osc    { wave = PULSE; pw = 42%; }
+        env    { attack = 55ms; decay = 220ms; sustain = 75%; release = 280ms; }
+        filter { mode = LP; cutoff = 950; res = 3; }
+        lfo    { target = FREQ; rate = 5.8Hz; depth = 22; }
+    }
+}
+
+instrument "hybrid_bell_pad" {
+    // Unit 1: Immediate FM handbell strike
+    unit 1 {
+        kind = FM;
+        delay = 0ms;
+        algo = 4; fb = 0;
+        op 1 { mul = 3; tl = 24; ar = 31; dr = 19; sl = 15; rr = 7; }
+        op 2 { mul = 1; tl = 0;  ar = 31; dr = 9;  sl = 15; rr = 5; vel_sens = 4; }
+        op 3 { mul = 7; tl = 32; ar = 31; dr = 17; sl = 15; rr = 7; }
+        op 4 { mul = 2; tl = 14; ar = 31; dr = 11; sl = 15; rr = 6; vel_sens = 3; }
+    }
+
+    // Unit 2: Delayed Subtractive PWM shimmer pad
+    unit 2 {
+        kind  = SUBTRACTIVE;
+        delay = 24ms;
+        pan   = PAN_CENTER;
+        osc   { wave = PULSE; pw = 50%; }
+        env   { attack = 80ms; decay = 250ms; sustain = 65%; release = 350ms; }
+        lfo   { target = PW; rate = 1.5Hz; depth = 400; }
+    }
+}
+```
+
+#### Unit Timing (`delay`) & Independent Lifetimes
+
+- **`delay`** (`ms`, default `0ms`): Schedules a unit's key-down
+  relative to `note_on`, creating natural ensemble stagger, flamming,
+  or delayed swells without duplicating track notes.
+- **Per-unit allocation & reclamation:** Because `unit 1` and `unit 2`
+  may have different `delay` and `release` durations (and target
+  different chip types—e.g. `YM2612` for an `FM` unit and `SID` for a
+  `SUBTRACTIVE` unit), the allocator reserves and frees each unit's
+  physical voice independently.
+
+#### Subtractive Blocks & SID Lowering
+
+A general subtractive instrument may combine multiple oscillators,
+noise, an ADSR envelope, a multimode filter (`LP`/`BP`/`HP`), and
+LFOs—more than a single physical SID voice can perform alone. Two
+lowering strategies apply:
+
+- **Trimmed Single-Voice SID Profile:** Drops secondary oscillators or
+    collapses shared filter settings onto one SID voice (`vN`) when
+    hardware channels are scarce.
+
+- **Multi-Voice / Multi-SID Expansion:** Allocates multiple SID voices
+    (or across multiple `SID` chips in the rack) when needed to
+    realize detuned oscillator layers, separate filter cutoffs, or
+    velocity-grouped master volume (`$D418`).
+
+#### FM Blocks
+
+An FM instrument specifies a 4-operator **algorithm** (`algo = 0..7`),
+**self-feedback** (`fb = 0..7`), and per-operator parameters (`mul`,
+`tl`, `ar`, `dr`, `sl`, `rr`, plus optional `vel_sens` so key-down
+velocity scales modulator/carrier `tl`).
+
+### Multi-Track Performance & Virtual Voices
+
+A `track` binds to an `instrument` ID and records virtual note events
+over time:
+
+```text
+track "melody" {
+    instrument = "handbell";
+
+    beat(0.000) { note_on(1, C5, 104); }
+    beat(1.000) { note_off(1); note_on(2, E5, 96); }
+    beat(2.000) { note_off(2); }
+}
+```
+
+- `note_on(vid, pitch, velocity)` instantiates all `unit`s of the
+  track's `instrument` for `(pitch, velocity)` at their respective
+  `delay` offsets.
+- `note_off(vid)` triggers the release stage on each active unit of
+  that virtual note.
+- Once each unit's release envelope completes (or immediately if stolen
+  under voice exhaustion), its physical voice is returned to the
+  rack's free pool.
+
+### Live-Range Register Allocation
+
+To map unbounded virtual voices onto a finite `SoundRack` (`SID` = 3
+ch/chip, `YM2612` = 6 ch/chip, `YM2608` = 9 ch/chip):
+
+- **Live Playback:** Tracks active physical voices per chip type (`SID`
+    vs. `FM`) and their state (`FREE`, `ATTACK/SUSTAIN`, `RELEASE`),
+    preferring `FREE` voices, then oldest `RELEASE` voices, and
+    finally stealing the oldest active voice only when polyphony
+    exceeds all available compatible channels.
+
+- **Offline / `.sid` Export:** Computes each unit's live interval
+    `[t_on + delay, t_off + t_release]`, runs linear-scan /
+    graph-coloring allocation across all tracks, and emits minimal
+    physical `v1..vN` register assignments (or reports the minimum
+    chip count required for zero voice stealing).
